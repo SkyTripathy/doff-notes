@@ -26,7 +26,7 @@ import { useNotes } from '../context/NotesContext';
 import { Folder, SidebarSelection } from '../types/note';
 
 interface SidebarProps {
-  onOpenSettings: (tab?: 'general' | 'cloud' | 'backups' | 'export') => void;
+  onOpenSettings: (tab?: 'general' | 'cloud' | 'backups' | 'export' | 'about') => void;
   onConfirmDeleteFolder: (folderId: string, folderName: string) => void;
 }
 

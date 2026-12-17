@@ -37,12 +37,12 @@ const MainLayout: React.FC = () => {
   } = useNotes();
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'general' | 'cloud' | 'backups' | 'export'>('general');
+  const [settingsTab, setSettingsTab] = useState<'general' | 'cloud' | 'backups' | 'export' | 'about'>('general');
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [lockModalNoteId, setLockModalNoteId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState>(null);
 
-  const openSettings = (tab: 'general' | 'cloud' | 'backups' | 'export' = 'general') => {
+  const openSettings = (tab: 'general' | 'cloud' | 'backups' | 'export' | 'about' = 'general') => {
     setSettingsTab(tab);
     setIsSettingsOpen(true);
   };

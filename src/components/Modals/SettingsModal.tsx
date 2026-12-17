@@ -19,6 +19,8 @@ import {
   CheckCircle2,
   HardDrive,
   ExternalLink,
+  Info,
+  NotebookTabs,
 } from 'lucide-react';
 import { useNotes } from '../../context/NotesContext';
 import { BackupSnapshotInfo, CloudProvider, ThemeMode } from '../../types/note';
@@ -35,7 +37,7 @@ import { pickCloudSyncFolder } from '../../services/cloudSync';
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'general' | 'cloud' | 'backups' | 'export';
+  initialTab?: 'general' | 'cloud' | 'backups' | 'export' | 'about';
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -58,7 +60,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   } = useNotes();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [activeTab, setActiveTab] = useState<'general' | 'cloud' | 'backups' | 'export'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'general' | 'cloud' | 'backups' | 'export' | 'about'>(initialTab);
   const [backups, setBackups] = useState<BackupSnapshotInfo[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(false);
 
@@ -231,6 +233,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Apple size={13} />
             <span>Export</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-tab ${activeTab === 'about' ? 'active' : ''}`}
+            onClick={() => setActiveTab('about')}
+          >
+            <Info size={13} />
+            <span>About</span>
           </button>
         </div>
 
@@ -558,6 +568,79 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
             </>
+          )}
+
+          {activeTab === 'about' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '14px',
+                  padding: '16px',
+                  borderRadius: '12px',
+                  backgroundColor: 'var(--bg-notes-list)',
+                  border: '1px solid var(--border-color)',
+                }}
+              >
+                <div
+                  style={{
+                    width: '48px',
+                    height: '48px',
+                    borderRadius: '12px',
+                    background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <NotebookTabs size={24} color="#ffffff" />
+                </div>
+                <div>
+                  <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Doff Notes <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)', marginLeft: '6px' }}>v2.0.0</span>
+                  </div>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.45 }}>
+                    A modern, local-first Apple Notes alternative crafted for Windows — fast, reliable, encrypted, and cloud-ready.
+                  </div>
+                </div>
+              </div>
+
+              <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Core Highlights</div>
+                <ul style={{ paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <li><strong>Zero-Data-Loss Engine:</strong> Atomic local writes + automatic rolling recovery snapshots.</li>
+                  <li><strong>Modern SaaS Workspace:</strong> Instant Light &amp; Dark themes, Slash <code>/</code> menu, BubbleMenu &amp; <code>Ctrl+K</code> Command Palette.</li>
+                  <li><strong>Flexible Cloud Sync:</strong> Sync automatically via OneDrive/Google Drive folder or Secret GitHub Gists.</li>
+                  <li><strong>True Privacy:</strong> AES-256-GCM encryption for locked notes; zero telemetry or ads.</li>
+                </ul>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="apple-btn-secondary"
+                  style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
+                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/doff-notes')}
+                >
+                  <Github size={14} />
+                  <span>GitHub Repository</span>
+                  <ExternalLink size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="apple-btn-secondary"
+                  style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
+                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/doff-notes/releases')}
+                >
+                  <Download size={14} />
+                  <span>Check Releases</span>
+                  <ExternalLink size={11} />
+                </button>
+              </div>
+            </div>
           )}
         </div>
 

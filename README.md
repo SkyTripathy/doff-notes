@@ -1,66 +1,57 @@
-# 📝 Doff Notes
+<div align="center">
 
-<p align="center">
-  <img src="resources/icon.png" width="96" height="96" alt="Doff Notes Icon" />
-</p>
+<img src="resources/icon.png" width="88" height="88" alt="Doff Notes Icon" />
 
-<p align="center">
-  <strong>A native, 100% offline Apple Notes experience crafted for Windows.</strong>
-</p>
+# Doff Notes
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078d4?style=flat-square&logo=windows" alt="Windows" />
-  <img src="https://img.shields.io/badge/Privacy-100%25%20Offline-success?style=flat-square" alt="100% Offline" />
-  <img src="https://img.shields.io/badge/Encryption-AES--256--GCM-blueviolet?style=flat-square" alt="AES-256" />
-  <img src="https://img.shields.io/badge/License-MIT-amber?style=flat-square" alt="MIT License" />
-  <img src="https://img.shields.io/badge/Version-2.0.0-gold?style=flat-square" alt="Version 2.0.0" />
-</p>
+**A modern, local-first Apple Notes alternative for Windows — built for speed, zero data loss, and effortless cloud sync.**
 
----
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-6366f1?style=for-the-badge&logo=windows)](https://github.com/SkyTripathy/doff-notes/releases)
+[![Version](https://img.shields.io/badge/Release-v2.0.0-8b5cf6?style=for-the-badge)](https://github.com/SkyTripathy/doff-notes/releases/tag/v2.0.0)
+[![Encryption](https://img.shields.io/badge/Encryption-AES--256--GCM-10b981?style=for-the-badge)](https://github.com/SkyTripathy/doff-notes)
+[![License](https://img.shields.io/badge/License-MIT-slate?style=for-the-badge)](LICENSE)
 
-## 📖 Overview
+[**Download v2.0.0 Installer (`Doff-Notes-Setup.exe`)**](https://github.com/SkyTripathy/doff-notes/releases/download/v2.0.0/Doff-Notes-Setup.exe) · [**All Releases**](https://github.com/SkyTripathy/doff-notes/releases)
 
-**Doff Notes** brings the clean, minimalist, and distraction-free writing experience of macOS Apple Notes to Windows. 
-
-Designed from the ground up to be **100% offline and local-first**, your notes never touch external servers or third-party clouds. You get an authentic macOS feel — warm parchment sidebar, left-aligned typography, hierarchical subfolder navigation, password-locked encrypted notes, and seamless export to native Apple Notes on macOS.
+</div>
 
 ---
 
-## ✨ Features
+## ✨ About Doff Notes
 
-### 🎨 Pixel-Perfect Apple Notes Aesthetic
-- **Warm Parchment Sidebar**: Clean `#f7f6f1` background with macOS traffic lights (`🔴 🟡 🟢`), folder navigation, and amber active highlights.
-- **Left-Aligned Editorial Typography**: Matching Apple Notes' clean left-aligned headers, subtitles, and body text.
-- **Collapsible Sidebars & Focus Mode**: Collapse the folder sidebar (`Ctrl+\`) or notes list (`Ctrl+Shift+L`), or enter Apple Notes Focus Mode (`Ctrl+Shift+F`) to write on a clean, centered 860px canvas.
-- **Interactive Tag Management**: Type `#tag` in any note or click `+ Tag` at the top bar. Filter notes by tag with one click and clear filters easily.
-- **Dual View Modes**: Switch between classic **List View** (`≡`) and visual **Gallery View** (`⊞`).
-- **Dark Mode Support**: Seamlessly toggle between Light, Dark, or System mode in Preferences.
+**Doff Notes** brings a fresh, minimalist SaaS writing workspace to Windows — combining the simplicity and speed of Apple Notes with modern block editing, automatic recovery backups, and flexible cloud sync.
 
-### 📂 Hierarchical Subfolders (macOS Tree Style)
-- Create nested subfolders to any depth under any folder.
-- Smooth caret expand/collapse (`›` / `ˇ`).
-- Right-click or use the `...` menu on any folder to create subfolders, rename, or delete.
+Your notes stay stored locally on your machine first (`%APPDATA%\Doff Notes`) so the app opens instantaneously and works 100% offline. Whenever you want sync across computers, connect **OneDrive / Google Drive / Dropbox** or your **GitHub Cloud (Secret Gist)** in seconds.
 
-### 🔒 100% Offline & Private
-- No cloud accounts, no sign-ins, no telemetry, and no network dependencies.
-- All notes and folders are stored locally on your PC in `%APPDATA%\Doff Notes\notes-database.json`.
-- Instant search and millisecond-level responsiveness.
+---
 
-### 🔐 Client-Side AES-256 Encryption
-- Lock sensitive notes with a master password.
-- Encrypted client-side using industry-standard **AES-GCM 256-bit** with PBKDF2 key derivation.
-- Locked notes cannot be read from the raw database file without your password.
+## 🚀 Key Features
 
-### 🍎 Direct Import into Apple Notes on Mac
-- Click **Export Notes Folder (for Apple Notes / Mac)** in Preferences.
-- Automatically creates a folder hierarchy with every note saved as clean CommonMark `.md` Markdown.
-- On macOS, open **Apple Notes** > **File** > **Import to Notes...** to import all your folders and notes directly into iCloud!
+### 🎨 Modern SaaS Workspace (Light & Dark Modes)
+- **Instant Light & Dark Switching**: Toggle themes anytime with a 1-click **Sun / Moon** switch right in the sidebar footer or top editor bar, or follow Windows System appearance automatically.
+- **Minimal, Distraction-Free Layout**: Uncluttered 3-pane interface with collapsible sidebars (`Ctrl+\`, `Ctrl+Shift+L`) and centered **Focus Mode** (`Ctrl+Shift+F`).
+- **List & Gallery Views**: Switch between a clean note feed and visual thumbnail Gallery cards.
 
-### 💻 Single-File Standalone Windows Installer
-- `Doff-Notes-Setup.exe` is a **100% self-contained single executable** (~123 MB).
-- Double-click once to install permanently to `%LOCALAPPDATA%\Programs\Doff Notes`.
-- Automatically adds **Desktop** and **Start Menu** shortcuts with the yellow notepad icon.
-- Full uninstaller support in Windows Settings > Installed Apps.
+### ⚡ Fast Writing & Rich Media
+- **Slash Command Menu (`/`)**: Type `/` on any line to insert headings, checklists, bullet/numbered lists, tables, quotes, code blocks, images, or link cards without touching the mouse.
+- **Floating Selection Pill**: Highlight any text for instant **Title, Heading, Bold, Italic, Underline, Highlight, Code, or Link** formatting.
+- **Spotlight Command Palette (`Ctrl+K`)**: Jump to any note, folder, `#tag`, theme, or sync command in milliseconds.
+- **Resizable Images**: Paste screenshots directly (`Ctrl+V`); drag edge/corner handles or click presets (`25% / 50% / 75% / 100%`) with left/center/right alignment. Images are stored cleanly in `%APPDATA%\Doff Notes\media\` to keep the database fast.
+- **YouTube & Link Preview Cards**: Pasting a YouTube link or URL creates a clean card with fetched title, description, thumbnail, and inline video preview.
+
+### 🛡️ Zero-Data-Loss Reliability & Recovery
+- **Atomic Serialized Saves**: Every save uses queued atomic temp-file writes with automatic `.bak` rotation — preventing file corruption on rapid edits or crashes.
+- **Automatic Local Snapshots**: Up to **30 timestamped snapshots** are saved automatically in `%APPDATA%\Doff Notes\backups\`. Restore any earlier version in 1 click under **Preferences → Backups & Recovery**.
+- **Undo Delete & Trash Protection**: Soft-deleted notes move to **Recently Deleted** with an instant **Undo** toast; permanent deletions require confirmation.
+
+### ☁️ Easy Cloud Sync (100% Under Your Control)
+Choose whichever method fits you best in **Preferences → Cloud Sync**:
+1. **Cloud Folder Sync (OneDrive / Google Drive Desktop / Dropbox)**: Select any cloud-synced folder on your PC. Doff Notes merges notes across devices by timestamp (`updatedAt`) and syncs attachments automatically.
+2. **GitHub Cloud (Secret Gist)**: Click **Open GitHub** in Settings to generate a `gist`-scoped token and sync notes privately to a Secret Gist on your own GitHub account with built-in revision history.
+
+### 🔐 Client-Side Encryption & Apple Notes Export
+- **AES-256-GCM Password Lock**: Lock sensitive notes with PBKDF2 + AES-256-GCM encryption directly on your device.
+- **Export for Apple Notes (Mac)**: Export your folder tree as clean `.md` Markdown ready for *Apple Notes → File → Import to Notes...* on macOS.
 
 ---
 
@@ -68,78 +59,62 @@ Designed from the ground up to be **100% offline and local-first**, your notes n
 
 | Shortcut | Action |
 | :--- | :--- |
+| `Ctrl + K` | Open Spotlight Command Palette |
 | `Ctrl + N` | Create a New Note |
-| `Ctrl + \` | Toggle Folders Sidebar |
-| `Ctrl + Shift + L` | Toggle Notes List |
-| `Ctrl + Shift + F` | Focus Mode (Distraction-Free Full Canvas) |
-| `Escape` | Exit Focus Mode |
-| `Ctrl + B` | Bold |
-| `Ctrl + I` | Italic |
-| `Ctrl + U` | Underline |
-| `Ctrl + Shift + 9` | Interactive Checklist |
-| `Ctrl + Shift + 7` | Numbered List |
-| `Ctrl + Shift + 8` | Bullet List |
-| `Ctrl + K` | Insert Link |
+| `Ctrl + S` | Force Save & Sync to Cloud |
+| `/` | Open Slash Block Menu in Editor |
+| `Ctrl + \` | Collapse / Show Folders Sidebar |
+| `Ctrl + Shift + L` | Collapse / Show Notes List |
+| `Ctrl + Shift + F` | Toggle Focus Mode (`Esc` to exit) |
+| `Ctrl + Shift + 9` | Toggle Checklist |
+| `Ctrl + B` / `I` / `U` | Bold / Italic / Underline |
 
 ---
 
-## 🚀 Download & Installation
+## 📥 Download & Installation
 
-### Option 1: Standalone Installer (Recommended)
-Download **`Doff-Notes-Setup.exe`** from the [Releases](https://github.com/SkyTripathy/doff-notes/releases) tab.
-- Run `Doff-Notes-Setup.exe` once to install.
-- Launch Doff Notes from your **Desktop** or **Start Menu**.
-- The installer can be kept on a USB drive or deleted after installation.
+### Option 1: Standalone Windows Installer (Recommended)
+1. Download **[`Doff-Notes-Setup.exe`](https://github.com/SkyTripathy/doff-notes/releases/download/v2.0.0/Doff-Notes-Setup.exe)** from [Releases](https://github.com/SkyTripathy/doff-notes/releases).
+2. Double-click to install to `%LOCALAPPDATA%\Programs\Doff Notes` (automatically upgrades previous versions without touching your existing notes).
+3. Launch **Doff Notes** from your Desktop or Start Menu.
 
-### Option 2: Portable Mode
-If you prefer not to install, you can run the portable executable directly:
-```
-release\Doff-Notes-win-x64\Doff Notes.exe
-```
+### Option 2: Portable App
+Extract and launch `release\Doff-Notes-win-x64\Doff Notes.exe` directly without installing.
 
 ---
 
-## 🛠️ Tech Stack & Architecture
+## 🛠️ Tech Stack
 
-- **Runtime**: [Electron](https://www.electronjs.org/) (v34)
-- **Frontend**: [React 18](https://react.dev/), [TypeScript 5](https://www.typescriptlang.org/)
-- **Bundler**: [Vite 6](https://vitejs.dev/), [esbuild](https://esbuild.github.io/)
-- **Rich Text Engine**: [TipTap / ProseMirror](https://tiptap.dev/)
-- **Styling**: Native macOS CSS Design Tokens & Lucide Icons
-- **Installer**: Native .NET Self-Extracting Windows Executable
+- **Desktop Shell**: [Electron](https://www.electronjs.org/) (v34)
+- **Frontend**: [React 18](https://react.dev/) · [TypeScript 5](https://www.typescriptlang.org/)
+- **Editor Engine**: [TipTap / ProseMirror](https://tiptap.dev/)
+- **Build & Packaging**: [Vite 6](https://vitejs.dev/) · esbuild · Native .NET Self-Extracting Installer
 
 ---
 
 ## 🏗️ Building from Source
 
-### Prerequisites
-- Node.js 18+ (tested on Node 20 & 24)
-- npm or pnpm
-- Windows 10 or 11
-
-### 1. Clone & Install Dependencies
 ```bash
-git clone https://github.com/<your-username>/doff-notes.git
+# 1. Clone repository
+git clone https://github.com/SkyTripathy/doff-notes.git
 cd doff-notes
+
+# 2. Install dependencies
 npm install
-```
 
-### 2. Run in Development Mode
-```bash
+# 3. Run in development mode
 npm run dev
-```
 
-### 3. Build Production Binaries
-```bash
-# Package portable app and compile standalone installer (Doff-Notes-Setup.exe)
+# 4. Build portable app & standalone Doff-Notes-Setup.exe
 npm run package:all
 ```
-The output binaries will be created in the `release/` directory:
-- `release/Doff-Notes-Setup.exe` (Self-contained single installer)
-- `release/Doff-Notes-win-x64/` (Portable application folder)
+
+Output binaries are generated in `release/`:
+- `release/Doff-Notes-Setup.exe`
+- `release/Doff-Notes-win-x64/`
 
 ---
 
 ## 📄 License
 
-This project is licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE).
