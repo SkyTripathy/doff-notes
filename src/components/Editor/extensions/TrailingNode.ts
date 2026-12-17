@@ -2,9 +2,8 @@ import { Extension } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 
 /**
- * Ensures there is always a writable paragraph at the end of the note document.
- * This guarantees the user can always click below any image, table, video card,
- * or list and immediately start typing.
+ * Ensures there is always an editable paragraph at the end of the document
+ * without polluting the undo history stack (addToHistory: false).
  */
 export const TrailingNode = Extension.create({
   name: 'trailingNode',
@@ -22,10 +21,11 @@ export const TrailingNode = Extension.create({
           const { doc, schema, tr } = newState;
           const lastChild = doc.lastChild;
 
-          // If the document is empty or the last node is not a paragraph, append one
           if (!lastChild || lastChild.type.name !== 'paragraph') {
             const endPos = doc.content.size;
-            return tr.insert(endPos, schema.nodes.paragraph.create());
+            tr.insert(endPos, schema.nodes.paragraph.create());
+            tr.setMeta('addToHistory', false);
+            return tr;
           }
 
           return null;

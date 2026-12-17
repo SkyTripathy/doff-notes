@@ -1,11 +1,20 @@
-import { NotesDatabase } from '../types/note';
+import { BackupSnapshotInfo, LinkMetadata, NotesDatabase } from '../types/note';
 
 declare global {
   interface Window {
     electronAPI?: {
       isElectron: boolean;
-      loadDatabase: () => Promise<NotesDatabase>;
+      loadDatabase: () => Promise<NotesDatabase & { _recoveredFrom?: string | null }>;
       saveDatabase: (data: NotesDatabase) => Promise<boolean>;
+      createManualSnapshot: (data: NotesDatabase) => Promise<boolean>;
+      listBackups: () => Promise<BackupSnapshotInfo[]>;
+      restoreBackup: (filename: string) => Promise<NotesDatabase | null>;
+      saveMedia: (dataUrl: string) => Promise<string>;
+      openExternal: (url: string) => Promise<boolean>;
+      fetchLinkMetadata: (url: string) => Promise<LinkMetadata>;
+      pickCloudFolder: () => Promise<string | null>;
+      cloudFolderRead: (folderPath: string) => Promise<NotesDatabase | null>;
+      cloudFolderWrite: (folderPath: string, data: NotesDatabase) => Promise<boolean>;
       exportPdf: (htmlContent: string, title: string) => Promise<boolean>;
       saveFile: (content: string, defaultFilename: string, extensions: string[]) => Promise<boolean>;
       exportAllToFolder: (data: unknown) => Promise<boolean>;
@@ -16,38 +25,39 @@ declare global {
   }
 }
 
-const STORAGE_KEY = 'doff_notes_local_db_v1';
+const STORAGE_KEY = 'doff_notes_local_db_v2';
+const LEGACY_STORAGE_KEY = 'doff_notes_local_db_v1';
 
 export function isElectron(): boolean {
   return typeof window !== 'undefined' && !!window.electronAPI?.isElectron;
 }
 
 const DEFAULT_DB: NotesDatabase = {
-  version: 1,
+  version: 2,
   folders: [
     { id: 'notes-default', name: 'Notes', parentId: null, isExpanded: true, createdAt: Date.now(), order: 0 },
-    { id: 'folder-projects', name: '1 Projects', parentId: null, isExpanded: true, createdAt: Date.now() + 1, order: 1 },
-    { id: 'folder-coding', name: 'Coding', parentId: 'folder-projects', isExpanded: true, createdAt: Date.now() + 2, order: 2 },
-    { id: 'folder-work', name: 'Work', parentId: null, isExpanded: true, createdAt: Date.now() + 3, order: 3 },
-    { id: 'folder-personal', name: 'Personal', parentId: null, isExpanded: true, createdAt: Date.now() + 4, order: 4 },
+    { id: 'folder-projects', name: 'Projects', parentId: null, isExpanded: true, createdAt: Date.now() + 1, order: 1 },
+    { id: 'folder-work', name: 'Work', parentId: null, isExpanded: true, createdAt: Date.now() + 2, order: 2 },
+    { id: 'folder-personal', name: 'Personal', parentId: null, isExpanded: true, createdAt: Date.now() + 3, order: 3 },
   ],
   notes: [
     {
       id: 'welcome-note',
       folderId: 'notes-default',
       title: 'Welcome to Doff Notes',
-      snippet: 'A fast, lightweight, and native Apple Notes experience for Windows...',
+      snippet: 'Your fast, private, modern workspace for notes, diagrams, links, and cloud sync...',
       contentHtml: `
         <h1>Welcome to Doff Notes</h1>
-        <p>A fast, native Apple Notes experience crafted for Windows with macOS typography, hierarchical subfolders, and 100% offline privacy.</p>
-        <h2>✨ Key Features</h2>
+        <p>Your modern, reliable workspace crafted for daily writing — with automatic backups, instant undo, smart tags, resizable images, rich link previews, and optional cloud sync.</p>
+        <h2>✨ Highlights</h2>
         <ul>
-          <li><strong>Hierarchical Folders</strong>: Organize notes into nested subfolders to any depth.</li>
-          <li><strong>Left-Aligned Typography</strong>: Authentic macOS styling and clean headers.</li>
-          <li><strong>100% Offline &amp; Private</strong>: Notes stay completely on your computer.</li>
-          <li><strong>Apple Notes Export</strong>: Easily export markdown folders for native import into Apple Notes on Mac.</li>
-          <li><strong>Client-Side Encryption</strong>: Lock sensitive notes with AES-256 encryption.</li>
+          <li><strong>Zero Data Loss</strong>: Atomic saves, automatic local snapshots, and instant Undo if you delete a note.</li>
+          <li><strong>Press <code>Ctrl + K</code></strong>: Open the Spotlight Command Palette to jump anywhere in milliseconds.</li>
+          <li><strong>Easy Cloud Sync</strong>: Sync automatically via OneDrive / Google Drive / Dropbox folder, or privately via GitHub Cloud in Settings.</li>
+          <li><strong>Rich Media</strong>: Paste screenshots (resize cleanly by dragging corners) or paste any URL/YouTube link for rich preview cards.</li>
+          <li><strong>Client-Side Encryption</strong>: Lock sensitive notes with AES-256-GCM encryption.</li>
         </ul>
+        <p></p>
       `,
       isPinned: true,
       isDeleted: false,
@@ -58,37 +68,6 @@ const DEFAULT_DB: NotesDatabase = {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     },
-    {
-      id: 'note-shortcuts',
-      folderId: 'notes-default',
-      title: 'Quick Tips & Shortcuts',
-      snippet: 'Keyboard shortcuts and tips for getting the most out of Doff Notes...',
-      contentHtml: `
-        <h1>Quick Tips &amp; Shortcuts</h1>
-        <p>Here are a few handy shortcuts to help you write faster:</p>
-        <ul>
-          <li><code>Ctrl + N</code> &mdash; Create a new note</li>
-          <li><code>Ctrl + B</code> &mdash; Bold text</li>
-          <li><code>Ctrl + I</code> &mdash; Italic text</li>
-          <li><code>Ctrl + U</code> &mdash; Underline text</li>
-          <li><code>Ctrl + Shift + 9</code> &mdash; Interactive Checklist</li>
-        </ul>
-        <h2>Checklist Demo</h2>
-        <ul data-type="taskList">
-          <li data-type="taskItem" data-checked="true">Install Doff Notes</li>
-          <li data-type="taskItem" data-checked="false">Create custom subfolders</li>
-          <li data-type="taskItem" data-checked="false">Export notes for Mac import</li>
-        </ul>
-      `,
-      isPinned: false,
-      isDeleted: false,
-      deletedAt: null,
-      isLocked: false,
-      tags: ['tips', 'shortcuts'],
-      thumbnail: null,
-      createdAt: Date.now() - 86400000,
-      updatedAt: Date.now() - 86400000,
-    },
   ],
   settings: {
     theme: 'system',
@@ -97,18 +76,38 @@ const DEFAULT_DB: NotesDatabase = {
     viewMode: 'list',
     lockVerifier: null,
     lockHint: '',
+    cloudSync: {
+      provider: 'none',
+      autoSync: true,
+      lastSyncedAt: null,
+      lastSyncStatus: 'idle',
+    },
   },
+  deletedFolderIds: {},
+  permanentlyDeletedNoteIds: {},
 };
 
-export async function loadDatabase(): Promise<NotesDatabase> {
+export async function loadDatabase(): Promise<NotesDatabase & { _recoveredFrom?: string | null }> {
   if (isElectron() && window.electronAPI) {
     try {
       const data = await window.electronAPI.loadDatabase();
-      if (data && typeof data === 'object') {
+      if (data && typeof data === 'object' && Array.isArray(data.notes) && Array.isArray(data.folders)) {
         return {
           ...DEFAULT_DB,
           ...data,
-          settings: { ...DEFAULT_DB.settings, ...(data.settings || {}) },
+          settings: {
+            ...DEFAULT_DB.settings,
+            ...(data.settings || {}),
+            cloudSync: {
+              provider: data.settings?.cloudSync?.provider || 'none',
+              autoSync: data.settings?.cloudSync?.autoSync ?? true,
+              lastSyncedAt: data.settings?.cloudSync?.lastSyncedAt ?? null,
+              lastSyncStatus: data.settings?.cloudSync?.lastSyncStatus || 'idle',
+              ...(data.settings?.cloudSync || {}),
+            },
+          },
+          deletedFolderIds: data.deletedFolderIds || {},
+          permanentlyDeletedNoteIds: data.permanentlyDeletedNoteIds || {},
         };
       }
     } catch (err) {
@@ -117,13 +116,25 @@ export async function loadDatabase(): Promise<NotesDatabase> {
   }
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
         ...DEFAULT_DB,
         ...parsed,
-        settings: { ...DEFAULT_DB.settings, ...(parsed.settings || {}) },
+        settings: {
+          ...DEFAULT_DB.settings,
+          ...(parsed.settings || {}),
+          cloudSync: {
+            provider: parsed.settings?.cloudSync?.provider || 'none',
+            autoSync: parsed.settings?.cloudSync?.autoSync ?? true,
+            lastSyncedAt: parsed.settings?.cloudSync?.lastSyncedAt ?? null,
+            lastSyncStatus: parsed.settings?.cloudSync?.lastSyncStatus || 'idle',
+            ...(parsed.settings?.cloudSync || {}),
+          },
+        },
+        deletedFolderIds: parsed.deletedFolderIds || {},
+        permanentlyDeletedNoteIds: parsed.permanentlyDeletedNoteIds || {},
       };
     }
   } catch (err) {
@@ -151,8 +162,75 @@ export async function saveDatabase(db: NotesDatabase): Promise<boolean> {
   }
 }
 
+export async function createManualSnapshot(db: NotesDatabase): Promise<boolean> {
+  if (isElectron() && window.electronAPI?.createManualSnapshot) {
+    return window.electronAPI.createManualSnapshot(db);
+  }
+  return false;
+}
+
+export async function listBackups(): Promise<BackupSnapshotInfo[]> {
+  if (isElectron() && window.electronAPI?.listBackups) {
+    return window.electronAPI.listBackups();
+  }
+  return [];
+}
+
+export async function restoreBackup(filename: string): Promise<NotesDatabase | null> {
+  if (isElectron() && window.electronAPI?.restoreBackup) {
+    return window.electronAPI.restoreBackup(filename);
+  }
+  return null;
+}
+
+export async function saveMediaAttachment(dataUrl: string): Promise<string> {
+  if (isElectron() && window.electronAPI?.saveMedia) {
+    return window.electronAPI.saveMedia(dataUrl);
+  }
+  return dataUrl;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!url) return;
+  if (isElectron() && window.electronAPI?.openExternal) {
+    await window.electronAPI.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+export async function fetchLinkMetadata(url: string): Promise<LinkMetadata> {
+  const fallbackDomain = (() => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+      return 'link';
+    }
+  })();
+
+  const ytMatch = url.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/
+  );
+  const ytId = ytMatch ? ytMatch[1] : null;
+
+  if (isElectron() && window.electronAPI?.fetchLinkMetadata) {
+    try {
+      return await window.electronAPI.fetchLinkMetadata(url);
+    } catch {}
+  }
+
+  return {
+    url,
+    title: ytId ? 'YouTube Video' : fallbackDomain,
+    description: url,
+    image: ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : null,
+    domain: ytId ? 'youtube.com' : fallbackDomain,
+    videoId: ytId,
+  };
+}
+
 export async function exportAllToFolder(db: NotesDatabase): Promise<boolean> {
-  if (isElectron() && window.electronAPI && typeof window.electronAPI.exportAllToFolder === 'function') {
+  if (isElectron() && window.electronAPI?.exportAllToFolder) {
     return window.electronAPI.exportAllToFolder(db);
   }
   return false;

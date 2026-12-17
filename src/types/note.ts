@@ -35,8 +35,22 @@ export type SortDirection = 'desc' | 'asc';
 export type ViewMode = 'list' | 'gallery';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type CloudProvider = 'none' | 'folder' | 'github';
+
+export interface CloudSyncSettings {
+  provider: CloudProvider;
+  folderPath?: string;
+  githubToken?: string;
+  gistId?: string;
+  autoSync?: boolean;
+  lastSyncedAt?: number | null;
+  lastSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
+  lastSyncError?: string | null;
+}
+
 export type SidebarSelection =
   | { type: 'all' }
+  | { type: 'pinned' }
   | { type: 'quick-notes' }
   | { type: 'folder'; folderId: string }
   | { type: 'tag'; tag: string }
@@ -49,6 +63,7 @@ export interface AppSettings {
   viewMode: ViewMode;
   lockVerifier?: EncryptedPayload | null;
   lockHint?: string;
+  cloudSync?: CloudSyncSettings;
 }
 
 export interface NotesDatabase {
@@ -56,4 +71,30 @@ export interface NotesDatabase {
   folders: Folder[];
   notes: Note[];
   settings: AppSettings;
+  deletedFolderIds?: Record<string, number>;
+  permanentlyDeletedNoteIds?: Record<string, number>;
+}
+
+export interface BackupSnapshotInfo {
+  filename: string;
+  createdAt: number;
+  noteCount: number;
+  sizeBytes: number;
+}
+
+export interface LinkMetadata {
+  url: string;
+  title: string;
+  description?: string;
+  image?: string | null;
+  domain: string;
+  videoId?: string | null;
+}
+
+export interface ToastMessage {
+  id: string;
+  message: string;
+  type: 'info' | 'success' | 'warning' | 'error';
+  actionLabel?: string;
+  onAction?: () => void;
 }

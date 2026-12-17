@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { useEditor, EditorContent } from '@tiptap/react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useEditor, EditorContent, BubbleMenu } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
@@ -8,25 +8,54 @@ import TableRow from '@tiptap/extension-table-row';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import { ResizableImage } from './extensions/ResizableImage';
-import { LinkCard, extractYouTubeVideoId } from './extensions/LinkCard';
+import { LinkCard, extractYouTubeVideoId, extractDomain } from './extensions/LinkCard';
 import { TrailingNode } from './extensions/TrailingNode';
 import Underline from '@tiptap/extension-underline';
 import Link from '@tiptap/extension-link';
 import Highlight from '@tiptap/extension-highlight';
 import Placeholder from '@tiptap/extension-placeholder';
-import { Lock, FileText, AlertTriangle, KeyRound, Eye, EyeOff, Plus, Hash, X } from 'lucide-react';
+import {
+  Lock,
+  FileText,
+  AlertTriangle,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Plus,
+  Hash,
+  X,
+  Check,
+  Loader2,
+  Bold,
+  Italic,
+  Underline as UnderlineIcon,
+  Strikethrough,
+  Highlighter,
+  Code,
+  Heading1,
+  Heading2,
+  Link as LinkIcon,
+} from 'lucide-react';
 
 import { useNotes } from '../../context/NotesContext';
 import { EditorToolbar } from './EditorToolbar';
 import { RichTextToolbar } from './RichTextToolbar';
+import { SlashMenu } from './SlashMenu';
 import { formatEditorHeaderDate } from '../../utils/formatters';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { fetchLinkMetadata, openExternalUrl, saveMediaAttachment } from '../../services/storage';
 
 interface NoteEditorProps {
   onOpenLockModal: (noteId: string) => void;
+  onOpenCommandPalette: () => void;
+  onConfirmPermanentDelete: (noteId: string) => void;
 }
 
-export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
+export const NoteEditor: React.FC<NoteEditorProps> = ({
+  onOpenLockModal,
+  onOpenCommandPalette,
+  onConfirmPermanentDelete,
+}) => {
   const {
     activeNote,
     createNote,
@@ -35,13 +64,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
     unlockNote,
     settings,
     restoreNote,
-    permanentlyDeleteNote,
     addTagToNote,
     removeTagFromNote,
     setSidebarSelection,
     isFocusMode,
+    saveStatus,
+    registerFlushEditor,
   } = useNotes();
 
+  // Collapsed by default for a clean Apple Notes canvas — BubbleMenu + Slash Menu handle formatting!
   const [isRichToolbarOpen, setIsRichToolbarOpen] = useState(false);
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [newTagInput, setNewTagInput] = useState('');
@@ -49,16 +80,50 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [isUnlocking, setIsUnlocking] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Slash Menu state
+  const [slashState, setSlashState] = useState<{
+    open: boolean;
+    query: string;
+    position: { top: number; left: number };
+  }>({ open: false, query: '', position: { top: 0, left: 0 } });
+
+  // Inline URL modal state (for BubbleMenu link or /card slash item)
+  const [urlPromptMode, setUrlPromptMode] = useState<'none' | 'link' | 'card'>('none');
+  const [urlPromptValue, setUrlPromptValue] = useState('');
+  const [isLoadingUrlCard, setIsLoadingUrlCard] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const editorWrapperRef = useRef<HTMLDivElement>(null);
   const activeNoteRef = useRef(activeNote);
   activeNoteRef.current = activeNote;
 
   const isSettingContentRef = useRef(false);
-  const lastLoadedNoteId = useRef<string | null>(null);
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const loadedStateKeyRef = useRef<string | null>(null);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyPayloadRef = useRef<{ noteId: string; html: string } | null>(null);
 
   const isNoteLocked = Boolean(activeNote?.isLocked && !unlockedNotes[activeNote.id]);
+
+  const flushNow = useCallback(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    if (dirtyPayloadRef.current) {
+      const { noteId, html } = dirtyPayloadRef.current;
+      dirtyPayloadRef.current = null;
+      updateNoteContent(noteId, html);
+    }
+  }, [updateNoteContent]);
+
+  useEffect(() => {
+    registerFlushEditor(flushNow);
+    return () => {
+      flushNow();
+      registerFlushEditor(null);
+    };
+  }, [registerFlushEditor, flushNow]);
 
   const editor = useEditor({
     extensions: [
@@ -89,14 +154,27 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
       }),
       Link.configure({
         openOnClick: false,
+        autolink: true,
       }),
       Placeholder.configure({
-        placeholder: 'Title or start writing...',
+        placeholder: 'Start writing, or type "/" for blocks...',
       }),
     ],
     editorProps: {
+      handleClick: (_view, _pos, event) => {
+        const target = event.target as HTMLElement | null;
+        const anchor = target?.closest('a');
+        if (anchor) {
+          const href = anchor.getAttribute('href');
+          if (href && (href.startsWith('http://') || href.startsWith('https://'))) {
+            event.preventDefault();
+            openExternalUrl(href);
+            return true;
+          }
+        }
+        return false;
+      },
       handlePaste: (view, event) => {
-        // 1. Check for pasted image file (e.g. Snipping tool / screenshot Ctrl+V)
         const items = event.clipboardData?.items;
         if (items) {
           for (let i = 0; i < items.length; i++) {
@@ -105,14 +183,15 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
               if (file) {
                 event.preventDefault();
                 const reader = new FileReader();
-                reader.onload = () => {
+                reader.onload = async () => {
                   if (typeof reader.result === 'string') {
-                    const node = view.state.schema.nodes.image.create({
-                      src: reader.result,
+                    const savedSrc = await saveMediaAttachment(reader.result);
+                    const imgNode = view.state.schema.nodes.image.create({
+                      src: savedSrc,
                       width: '100%',
                       alignment: 'center',
                     });
-                    const tr = view.state.tr.replaceSelectionWith(node);
+                    const tr = view.state.tr.replaceSelectionWith(imgNode);
                     view.dispatch(tr);
                   }
                 };
@@ -123,20 +202,49 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
           }
         }
 
-        // 2. Check for pasted text URL (e.g. YouTube links)
         const text = event.clipboardData?.getData('text/plain')?.trim();
-        if (text && (text.startsWith('http://') || text.startsWith('https://'))) {
+        if (text && /^https?:\/\/\S+$/i.test(text)) {
           const ytId = extractYouTubeVideoId(text);
-          if (ytId) {
+          const { $from } = view.state.selection;
+          const currentLineIsEmpty = $from.parent.textContent.trim().length === 0;
+
+          if (ytId || currentLineIsEmpty) {
             event.preventDefault();
-            const node = view.state.schema.nodes.linkCard.create({
+            const domain = extractDomain(text);
+            const cardNode = view.state.schema.nodes.linkCard.create({
               url: text,
               videoId: ytId,
-              domain: 'youtube.com',
-              title: 'YouTube Video',
+              domain: ytId ? 'youtube.com' : domain,
+              title: ytId ? 'YouTube Video' : domain,
+              description: text,
+              image: ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : null,
             });
-            const tr = view.state.tr.replaceSelectionWith(node);
+
+            const tr = view.state.tr.replaceSelectionWith(cardNode);
             view.dispatch(tr);
+
+            fetchLinkMetadata(text)
+              .then((meta) => {
+                if (!view || view.isDestroyed) return;
+                view.state.doc.descendants((node, pos) => {
+                  if (node.type.name === 'linkCard' && node.attrs.url === text) {
+                    const updateTr = view.state.tr.setNodeMarkup(pos, undefined, {
+                      ...node.attrs,
+                      title: meta.title || node.attrs.title,
+                      description: meta.description || node.attrs.description,
+                      image: meta.image || node.attrs.image,
+                      domain: meta.domain || node.attrs.domain,
+                      videoId: meta.videoId || node.attrs.videoId,
+                    });
+                    updateTr.setMeta('addToHistory', false);
+                    view.dispatch(updateTr);
+                    return false;
+                  }
+                  return true;
+                });
+              })
+              .catch(() => {});
+
             return true;
           }
         }
@@ -145,30 +253,70 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
       },
     },
     content: activeNote ? (unlockedNotes[activeNote.id] ?? activeNote.contentHtml ?? '') : '',
+    onSelectionUpdate: ({ editor: ed }) => {
+      // Detect "/command" trigger cleanly near cursor
+      const { selection } = ed.state;
+      if (!selection.empty) {
+        if (slashState.open) setSlashState((s) => ({ ...s, open: false }));
+        return;
+      }
+
+      const { from } = selection;
+      const textBefore = ed.state.doc.textBetween(Math.max(0, from - 24), from, '\n');
+      const match = textBefore.match(/(?:^|\s)\/([a-zA-Z0-9]*)$/);
+      if (match) {
+        try {
+          const coords = ed.view.coordsAtPos(from);
+          const wrapperRect = editorWrapperRef.current?.getBoundingClientRect();
+          if (wrapperRect) {
+            const top = Math.min(wrapperRect.height - 260, Math.max(56, coords.bottom - wrapperRect.top + 8));
+            const left = Math.min(wrapperRect.width - 260, Math.max(24, coords.left - wrapperRect.left));
+            setSlashState({
+              open: true,
+              query: match[1] || '',
+              position: { top, left },
+            });
+            return;
+          }
+        } catch {}
+      }
+
+      if (slashState.open) {
+        setSlashState((s) => ({ ...s, open: false }));
+      }
+    },
     onUpdate: ({ editor: ed }) => {
       if (isSettingContentRef.current) return;
       const currentNote = activeNoteRef.current;
       if (!currentNote) return;
 
       const html = ed.getHTML();
+      dirtyPayloadRef.current = { noteId: currentNote.id, html };
+
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = setTimeout(() => {
-        updateNoteContent(currentNote.id, html);
-      }, 150);
+        if (dirtyPayloadRef.current && dirtyPayloadRef.current.noteId === currentNote.id) {
+          const payload = dirtyPayloadRef.current;
+          dirtyPayloadRef.current = null;
+          updateNoteContent(payload.noteId, payload.html);
+        }
+      }, 180);
     },
   });
 
-  // Load content smoothly when switching notes or when note is unlocked
   useEffect(() => {
     if (!editor) return;
 
     if (!activeNote || isNoteLocked) {
-      lastLoadedNoteId.current = null;
+      flushNow();
+      loadedStateKeyRef.current = null;
       return;
     }
 
-    if (lastLoadedNoteId.current !== activeNote.id) {
-      lastLoadedNoteId.current = activeNote.id;
+    const stateKey = `${activeNote.id}:${isNoteLocked ? 'locked' : 'open'}`;
+    if (loadedStateKeyRef.current !== stateKey) {
+      flushNow();
+      loadedStateKeyRef.current = stateKey;
       const targetContent = unlockedNotes[activeNote.id] ?? activeNote.contentHtml ?? '';
 
       isSettingContentRef.current = true;
@@ -176,20 +324,35 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
         editor.commands.setContent(targetContent || '<h1>New Note</h1><p></p>', false);
       } catch (err) {
         console.error('Error setting editor content:', err);
-      }
-      setTimeout(() => {
+      } finally {
         isSettingContentRef.current = false;
-        editor.commands.focus('end');
-      }, 50);
-    }
-  }, [activeNote?.id, isNoteLocked, unlockedNotes, editor]);
+      }
 
-  // Clean up timer on unmount
-  useEffect(() => {
-    return () => {
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    };
-  }, []);
+      // If this is a newly created note, immediately focus and highlight "New Note" title so user can type right away
+      if (
+        (targetContent === '<h1>New Note</h1><p></p>' || targetContent === '') &&
+        Date.now() - activeNote.createdAt < 4000
+      ) {
+        requestAnimationFrame(() => {
+          if (!editor.isDestroyed) {
+            editor.commands.focus();
+            const firstBlockSize = editor.state.doc.firstChild?.nodeSize || 0;
+            if (firstBlockSize > 2) {
+              editor.commands.setTextSelection({ from: 1, to: firstBlockSize - 1 });
+            }
+          }
+        });
+      }
+    }
+  }, [activeNote?.id, activeNote?.createdAt, isNoteLocked, unlockedNotes, editor, flushNow]);
+
+  const editorStats = useMemo(() => {
+    if (!activeNote || isNoteLocked) return { words: 0 };
+    const html = unlockedNotes[activeNote.id] ?? activeNote.contentHtml ?? '';
+    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!text) return { words: 0 };
+    return { words: text.split(/\s+/).filter(Boolean).length };
+  }, [activeNote, isNoteLocked, unlockedNotes]);
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,10 +374,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
     const file = e.target.files?.[0];
     if (file && editor) {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         if (typeof reader.result === 'string') {
+          const mediaUrl = await saveMediaAttachment(reader.result);
           (editor.chain().focus() as any)
-            .setImage({ src: reader.result, width: '100%', alignment: 'center' })
+            .setImage({ src: mediaUrl, width: '100%', alignment: 'center' })
             .run();
         }
       };
@@ -223,7 +387,50 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
     if (e.target) e.target.value = '';
   };
 
-  // Empty state when no note is selected
+  const handleUrlPromptSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editor) return;
+    const raw = urlPromptValue.trim();
+
+    if (urlPromptMode === 'link') {
+      if (!raw) {
+        editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      } else {
+        const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+        editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
+      }
+      setUrlPromptMode('none');
+      return;
+    }
+
+    if (urlPromptMode === 'card' && raw) {
+      const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      setIsLoadingUrlCard(true);
+      try {
+        const meta = await fetchLinkMetadata(normalized);
+        (editor.chain().focus() as any)
+          .insertContent([
+            {
+              type: 'linkCard',
+              attrs: {
+                url: meta.url,
+                videoId: meta.videoId || extractYouTubeVideoId(normalized),
+                title: meta.title,
+                description: meta.description || normalized,
+                image: meta.image || null,
+                domain: meta.domain || extractDomain(normalized),
+              },
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      } finally {
+        setIsLoadingUrlCard(false);
+        setUrlPromptMode('none');
+      }
+    }
+  };
+
   if (!activeNote) {
     return (
       <div className="editor-pane">
@@ -231,45 +438,25 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
           isRichToolbarOpen={false}
           onToggleRichToolbar={() => {}}
           onOpenLockModal={() => {}}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onConfirmPermanentDelete={onConfirmPermanentDelete}
         />
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--text-muted)',
-            gap: '14px',
-          }}
-        >
-          <div
-            style={{
-              width: '64px',
-              height: '64px',
-              borderRadius: '50%',
-              backgroundColor: 'rgba(212, 155, 41, 0.12)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--accent)',
-            }}
-          >
-            <FileText size={32} />
+        <div className="empty-editor-state">
+          <div className="empty-editor-icon">
+            <FileText size={28} />
           </div>
-          <div style={{ fontSize: '17px', fontWeight: 600, color: 'var(--text-primary)' }}>
-            No Note Selected
-          </div>
-          <div style={{ fontSize: '13px', color: 'var(--text-secondary)', maxWidth: '280px', textAlign: 'center' }}>
-            Choose a note from the list on the left, or create a new note to start writing.
+          <div className="empty-editor-title">Select or create a note</div>
+          <div className="empty-editor-sub">
+            Press <strong>Ctrl+N</strong> for a new note or <strong>Ctrl+K</strong> to search instantly.
           </div>
           <button
+            type="button"
             className="apple-btn"
             style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px' }}
             onClick={() => createNote()}
           >
-            <Plus size={16} />
-            <span>Create New Note</span>
+            <Plus size={15} />
+            <span>New Note</span>
           </button>
         </div>
       </div>
@@ -287,17 +474,24 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
 
   return (
     <ErrorBoundary fallbackTitle="Editor encountered an issue">
-      <div className={`editor-pane ${isFocusMode ? 'focus-mode-pane' : ''}`}>
-        {/* Top Main Toolbar */}
+      <div ref={editorWrapperRef} className={`editor-pane ${isFocusMode ? 'focus-mode-pane' : ''}`}>
         <EditorToolbar
           isRichToolbarOpen={isRichToolbarOpen}
           onToggleRichToolbar={() => setIsRichToolbarOpen(!isRichToolbarOpen)}
           onOpenLockModal={onOpenLockModal}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onConfirmPermanentDelete={onConfirmPermanentDelete}
           onInsertChecklist={() => editor?.chain().focus().toggleTaskList().run()}
           onInsertTable={() =>
             editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
           }
           onInsertImage={() => fileInputRef.current?.click()}
+          onInsertLinkCard={() => {
+            setUrlPromptValue('');
+            setUrlPromptMode('card');
+          }}
+          onInsertCodeBlock={() => editor?.chain().focus().toggleCodeBlock().run()}
+          onInsertDivider={() => editor?.chain().focus().setHorizontalRule().run()}
         />
 
         <input
@@ -308,43 +502,77 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
           onChange={handleInsertImage}
         />
 
-        {/* Formatting Toolbar */}
         {isRichToolbarOpen && !isNoteLocked && <RichTextToolbar editor={editor} />}
 
-        {/* Trash Banner if in trash */}
+        {/* Inline URL Input Modal for Link or Rich Card */}
+        {urlPromptMode !== 'none' && (
+          <div className="modal-overlay" onClick={() => setUrlPromptMode('none')}>
+            <div className="modal-box" style={{ width: '420px' }} onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <span style={{ fontSize: '14px', fontWeight: 600 }}>
+                  {urlPromptMode === 'card' ? 'Embed YouTube or Web Preview Card' : 'Insert Link'}
+                </span>
+                <button type="button" className="icon-btn xs" onClick={() => setUrlPromptMode('none')}>
+                  <X size={14} />
+                </button>
+              </div>
+              <form onSubmit={handleUrlPromptSubmit}>
+                <div className="modal-body">
+                  <input
+                    type="text"
+                    autoFocus
+                    className="lock-input"
+                    style={{ width: '100%' }}
+                    placeholder="https://youtube.com/watch?v=... or any link"
+                    value={urlPromptValue}
+                    onChange={(e) => setUrlPromptValue(e.target.value)}
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="apple-btn-secondary" onClick={() => setUrlPromptMode('none')}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="apple-btn" disabled={isLoadingUrlCard}>
+                    {isLoadingUrlCard ? 'Fetching...' : urlPromptMode === 'card' ? 'Add Card' : 'Apply Link'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
         {activeNote.isDeleted && (
           <div className="trash-banner">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <AlertTriangle size={15} />
               <span>This note is in Recently Deleted.</span>
             </div>
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div style={{ display: 'flex', gap: '12px' }}>
               <button
+                type="button"
                 style={{ fontWeight: 600, fontSize: '12px', textDecoration: 'underline' }}
                 onClick={() => restoreNote(activeNote.id)}
               >
                 Restore Note
               </button>
               <button
+                type="button"
                 style={{ fontWeight: 600, fontSize: '12px', textDecoration: 'underline' }}
-                onClick={() => permanentlyDeleteNote(activeNote.id)}
+                onClick={() => onConfirmPermanentDelete(activeNote.id)}
               >
-                Delete Immediately
+                Delete Forever
               </button>
             </div>
           </div>
         )}
 
-        {/* Locked Note Screen */}
         {isNoteLocked ? (
           <div className="locked-screen">
             <div className="lock-badge">
-              <Lock size={32} />
+              <Lock size={28} />
             </div>
-            <h2 className="lock-title">This note is locked.</h2>
-            <p className="lock-subtitle">
-              Enter the password to view and edit this encrypted note.
-            </p>
+            <h2 className="lock-title">Locked Note</h2>
+            <p className="lock-subtitle">Enter your password to view and edit this note.</p>
 
             <form className="lock-form" onSubmit={handleUnlockSubmit}>
               <div style={{ position: 'relative' }}>
@@ -361,7 +589,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
                   type="button"
                   style={{
                     position: 'absolute',
-                    right: '8px',
+                    right: '10px',
                     top: '50%',
                     transform: 'translateY(-50%)',
                     color: 'var(--text-muted)',
@@ -378,9 +606,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
                 </div>
               )}
 
-              {unlockError && (
-                <div style={{ fontSize: '12px', color: '#ef4444' }}>{unlockError}</div>
-              )}
+              {unlockError && <div style={{ fontSize: '12px', color: '#ef4444' }}>{unlockError}</div>}
 
               <button
                 type="submit"
@@ -389,14 +615,13 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
               >
                 <KeyRound size={14} />
-                <span>{isUnlocking ? 'Unlocking...' : 'View Note'}</span>
+                <span>{isUnlocking ? 'Unlocking...' : 'Unlock Note'}</span>
               </button>
             </form>
           </div>
         ) : (
-          /* Rich Text Editor Container - Left Aligned text canvas */
           <div
-            className={`editor-content-container ${isFocusMode ? 'focus-mode-container' : ''}`}
+            className="editor-scroll-area"
             onClick={(e) => {
               if (e.target === e.currentTarget && editor) {
                 const endPos = editor.state.doc.content.size;
@@ -409,127 +634,195 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({ onOpenLockModal }) => {
               }
             }}
           >
-            {/* Header: Interactive Tag Bar & Date Stamp */}
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '8px',
-                marginBottom: '16px',
-              }}
-            >
-              {/* Note Tags */}
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                {activeNote.tags &&
-                  activeNote.tags.map((t) => (
-                    <span
-                      key={t}
-                      className="tag-pill"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '2px 8px',
-                        fontSize: '11px',
-                        backgroundColor: 'rgba(212, 155, 41, 0.12)',
-                        color: 'var(--accent)',
-                        borderRadius: '9999px',
-                        cursor: 'pointer',
-                        fontWeight: 600,
-                        border: '1px solid rgba(212, 155, 41, 0.25)',
-                      }}
-                      title={`Filter all notes with #${t}`}
-                      onClick={() => setSidebarSelection({ type: 'tag', tag: t })}
-                    >
-                      <Hash size={11} />
-                      <span>{t}</span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeTagFromNote(activeNote.id, t);
-                        }}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          marginLeft: '2px',
-                          color: 'var(--text-muted)',
-                          padding: 0,
-                          lineHeight: 1,
-                          cursor: 'pointer',
-                        }}
-                        title="Remove tag"
+            <div className={`editor-canvas ${isFocusMode ? 'focus-mode-canvas' : ''}`}>
+              {/* Clean Editorial Meta Header */}
+              <div className="editor-meta-header">
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                  {activeNote.tags &&
+                    activeNote.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="editor-tag-pill"
+                        title={`Filter notes with #${t}`}
+                        onClick={() => setSidebarSelection({ type: 'tag', tag: t })}
                       >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  ))}
+                        <Hash size={10} />
+                        <span>{t}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeTagFromNote(activeNote.id, t);
+                          }}
+                          className="editor-tag-remove"
+                          title="Remove tag"
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    ))}
 
-                {isAddingTag ? (
-                  <form onSubmit={handleAddTagSubmit} style={{ display: 'inline-flex', alignItems: 'center' }}>
-                    <input
-                      type="text"
-                      autoFocus
-                      placeholder="tag-name..."
-                      value={newTagInput}
-                      onChange={(e) => setNewTagInput(e.target.value)}
-                      onBlur={() => {
-                        if (newTagInput.trim()) {
-                          handleAddTagSubmit();
-                        } else {
-                          setIsAddingTag(false);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') setIsAddingTag(false);
-                      }}
-                      style={{
-                        fontSize: '11px',
-                        padding: '2px 8px',
-                        borderRadius: '9999px',
-                        border: '1px solid var(--accent)',
-                        backgroundColor: 'var(--bg-editor)',
-                        color: 'var(--text-primary)',
-                        outline: 'none',
-                        width: '90px',
-                      }}
-                    />
-                  </form>
-                ) : (
+                  {isAddingTag ? (
+                    <form onSubmit={handleAddTagSubmit} style={{ display: 'inline-flex', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="tag..."
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        onBlur={() => {
+                          if (newTagInput.trim()) handleAddTagSubmit();
+                          else setIsAddingTag(false);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setIsAddingTag(false);
+                        }}
+                        className="editor-tag-input"
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingTag(true)}
+                      className="editor-add-tag-btn"
+                      title="Add tag"
+                    >
+                      <Plus size={10} />
+                      <span>Tag</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="editor-date-stamp">{formatEditorHeaderDate(activeNote.updatedAt)}</div>
+              </div>
+
+              {/* Floating BubbleMenu on Text Selection */}
+              {editor && (
+                <BubbleMenu
+                  editor={editor}
+                  tippyOptions={{ duration: 120, placement: 'top' }}
+                  shouldShow={({ state }) => {
+                    const { selection } = state;
+                    return !selection.empty && !('node' in selection);
+                  }}
+                  className="bubble-menu-pill"
+                >
                   <button
                     type="button"
-                    onClick={() => setIsAddingTag(true)}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      fontSize: '11px',
-                      color: 'var(--text-muted)',
-                      padding: '2px 8px',
-                      borderRadius: '9999px',
-                      border: '1px dashed var(--border-color)',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease',
-                    }}
-                    title="Add a tag to this note (or type #tag in your note text)"
+                    className={`bubble-btn ${editor.isActive('heading', { level: 1 }) ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+                    title="Title"
                   >
-                    <Plus size={11} />
-                    <span>Tag</span>
+                    <Heading1 size={13} />
                   </button>
-                )}
-              </div>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('heading', { level: 2 }) ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+                    title="Heading"
+                  >
+                    <Heading2 size={13} />
+                  </button>
+                  <span className="bubble-sep" />
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('bold') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleBold().run()}
+                    title="Bold"
+                  >
+                    <Bold size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('italic') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleItalic().run()}
+                    title="Italic"
+                  >
+                    <Italic size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('underline') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleUnderline().run()}
+                    title="Underline"
+                  >
+                    <UnderlineIcon size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('strike') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleStrike().run()}
+                    title="Strikethrough"
+                  >
+                    <Strikethrough size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('highlight') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleHighlight().run()}
+                    title="Highlight"
+                  >
+                    <Highlighter size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('code') ? 'active' : ''}`}
+                    onClick={() => editor.chain().focus().toggleCode().run()}
+                    title="Code"
+                  >
+                    <Code size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`bubble-btn ${editor.isActive('link') ? 'active' : ''}`}
+                    onClick={() => {
+                      setUrlPromptValue(editor.getAttributes('link').href || '');
+                      setUrlPromptMode('link');
+                    }}
+                    title="Link"
+                  >
+                    <LinkIcon size={13} />
+                  </button>
+                </BubbleMenu>
+              )}
 
-              {/* Top Right Date Stamp */}
-              <div className="editor-date-stamp" style={{ margin: 0 }}>
-                {formatEditorHeaderDate(activeNote.updatedAt)}
-              </div>
+              <EditorContent editor={editor} />
             </div>
 
-            <EditorContent editor={editor} />
+            {/* Whisper-quiet Floating Corner Status Pill */}
+            <div className="floating-status-pill no-drag">
+              <span>{editorStats.words} words</span>
+              <span>·</span>
+              {saveStatus === 'saving' ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <Loader2 size={11} className="spin" />
+                  Saving
+                </span>
+              ) : saveStatus === 'error' ? (
+                <span style={{ color: '#ef4444' }}>Save issue</span>
+              ) : (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                  <Check size={11} color="#22c55e" />
+                  Saved
+                </span>
+              )}
+            </div>
           </div>
+        )}
+
+        {/* Slash "/" Command Menu */}
+        {slashState.open && editor && !isNoteLocked && (
+          <SlashMenu
+            editor={editor}
+            query={slashState.query}
+            position={slashState.position}
+            onClose={() => setSlashState((s) => ({ ...s, open: false }))}
+            onTriggerImageUpload={() => fileInputRef.current?.click()}
+            onTriggerLinkCard={() => {
+              setUrlPromptValue('');
+              setUrlPromptMode('card');
+            }}
+          />
         )}
       </div>
     </ErrorBoundary>

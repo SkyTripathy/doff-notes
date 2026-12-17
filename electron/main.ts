@@ -1,51 +1,166 @@
-import { app, BrowserWindow, ipcMain, dialog, nativeTheme } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, nativeTheme, shell, protocol, net } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+
+// Register custom scheme for fast, lightweight local media attachments
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'doff-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 // Set application identity to Doff Notes
 app.setName('Doff Notes');
 app.setAppUserModelId('com.doffnotes.app');
 
-// Enable GPU optimizations for silky smooth rendering
+// Enable GPU optimizations for smooth rendering
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 let mainWindow: BrowserWindow | null = null;
+let writeQueue: Promise<boolean> = Promise.resolve(true);
+let lastSnapshotAt = 0;
 
-function getDbPath(): string {
-  const userDataDir = app.getPath('userData');
-  return path.join(userDataDir, 'notes-database.json');
+function getUserDataDir(): string {
+  return app.getPath('userData');
 }
 
-function getInitialDatabase(): unknown {
+function getDbPath(): string {
+  return path.join(getUserDataDir(), 'notes-database.json');
+}
+
+function getBackupDbPath(): string {
+  return path.join(getUserDataDir(), 'notes-database.bak.json');
+}
+
+function getBackupsDir(): string {
+  return path.join(getUserDataDir(), 'backups');
+}
+
+function getMediaDir(): string {
+  return path.join(getUserDataDir(), 'media');
+}
+
+function safeWriteAtomic(filePath: string, content: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const uniqueTmp = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(uniqueTmp, content, 'utf-8');
+  try {
+    fs.renameSync(uniqueTmp, filePath);
+  } catch (err) {
+    // Windows EPERM fallback if target file is briefly held by scanner/indexer
+    try {
+      fs.copyFileSync(uniqueTmp, filePath);
+      fs.unlinkSync(uniqueTmp);
+    } catch (innerErr) {
+      try {
+        if (fs.existsSync(uniqueTmp)) fs.unlinkSync(uniqueTmp);
+      } catch {}
+      throw innerErr;
+    }
+  }
+}
+
+function createSnapshotIfNeeded(serializedJson: string, noteCount: number, force = false): void {
+  const now = Date.now();
+  const FIVE_MINUTES = 5 * 60 * 1000;
+  if (!force && now - lastSnapshotAt < FIVE_MINUTES) return;
+
+  try {
+    const backupsDir = getBackupsDir();
+    fs.mkdirSync(backupsDir, { recursive: true });
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, '-');
+    const snapshotName = `snapshot-${stamp}-n${noteCount}.json`;
+    const snapshotPath = path.join(backupsDir, snapshotName);
+    safeWriteAtomic(snapshotPath, serializedJson);
+    lastSnapshotAt = now;
+
+    // Keep last 30 snapshots
+    const files = fs
+      .readdirSync(backupsDir)
+      .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+
+    for (let i = 30; i < files.length; i++) {
+      try {
+        fs.unlinkSync(path.join(backupsDir, files[i]));
+      } catch {}
+    }
+  } catch (err) {
+    console.error('Failed to create snapshot backup:', err);
+  }
+}
+
+function findLatestValidBackup(): { data: any; source: string } | null {
+  const candidates: string[] = [];
+  const bakPath = getBackupDbPath();
+  if (fs.existsSync(bakPath)) candidates.push(bakPath);
+
+  const backupsDir = getBackupsDir();
+  if (fs.existsSync(backupsDir)) {
+    const snaps = fs
+      .readdirSync(backupsDir)
+      .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+    for (const s of snaps) {
+      candidates.push(path.join(backupsDir, s));
+    }
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const raw = fs.readFileSync(candidate, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
+        return { data: parsed, source: path.basename(candidate) };
+      }
+    } catch {
+      // Try next older candidate
+    }
+  }
+  return null;
+}
+
+function getInitialDatabase(): any {
   const now = Date.now();
   return {
-    version: 1,
+    version: 2,
     folders: [
       { id: 'notes-default', name: 'Notes', parentId: null, isExpanded: true, createdAt: now, order: 0 },
-      { id: 'folder-projects', name: '1 Projects', parentId: null, isExpanded: true, createdAt: now + 1, order: 1 },
-      { id: 'folder-coding', name: 'Coding', parentId: 'folder-projects', isExpanded: true, createdAt: now + 2, order: 2 },
-      { id: 'folder-work', name: 'Work', parentId: null, isExpanded: true, createdAt: now + 3, order: 3 },
-      { id: 'folder-personal', name: 'Personal', parentId: null, isExpanded: true, createdAt: now + 4, order: 4 },
+      { id: 'folder-projects', name: 'Projects', parentId: null, isExpanded: true, createdAt: now + 1, order: 1 },
+      { id: 'folder-work', name: 'Work', parentId: null, isExpanded: true, createdAt: now + 2, order: 2 },
+      { id: 'folder-personal', name: 'Personal', parentId: null, isExpanded: true, createdAt: now + 3, order: 3 },
     ],
     notes: [
       {
         id: 'welcome-note',
         folderId: 'notes-default',
         title: 'Welcome to Doff Notes',
-        snippet: 'A fast, lightweight, and native Apple Notes experience for Windows...',
+        snippet: 'Your fast, private, modern workspace for notes, diagrams, links, and cloud sync...',
         contentHtml: `
           <h1>Welcome to Doff Notes</h1>
-          <p>A fast, native Apple Notes experience crafted for Windows with macOS typography, hierarchical subfolders, and 100% offline privacy.</p>
-          <h2>✨ Key Features</h2>
+          <p>Your modern, reliable workspace crafted for daily writing — with automatic backups, instant undo, smart tags, resizable images, rich link previews, and optional cloud sync.</p>
+          <h2>✨ Highlights</h2>
           <ul>
-            <li><strong>Hierarchical Folders</strong>: Organize notes into nested subfolders to any depth.</li>
-            <li><strong>Left-Aligned Typography</strong>: Authentic macOS styling and clean headers.</li>
-            <li><strong>100% Offline &amp; Private</strong>: Notes stay completely on your computer.</li>
-            <li><strong>Apple Notes Export</strong>: Easily export markdown folders for native import into Apple Notes on Mac.</li>
-            <li><strong>Client-Side Encryption</strong>: Lock sensitive notes with AES-256 encryption.</li>
+            <li><strong>Zero Data Loss</strong>: Atomic saves, automatic local snapshots, and instant Undo if you delete a note.</li>
+            <li><strong>Press <code>Ctrl + K</code></strong>: Open the Spotlight Command Palette to jump anywhere in milliseconds.</li>
+            <li><strong>Easy Cloud Sync</strong>: Sync automatically via OneDrive / Google Drive / Dropbox folder, or privately via GitHub Cloud in Settings.</li>
+            <li><strong>Rich Media</strong>: Paste screenshots (resize cleanly by dragging corners) or paste any URL/YouTube link for rich preview cards.</li>
+            <li><strong>Client-Side Encryption</strong>: Lock sensitive notes with AES-256-GCM encryption.</li>
           </ul>
+          <p></p>
         `,
         isPinned: true,
         isDeleted: false,
@@ -59,33 +174,36 @@ function getInitialDatabase(): unknown {
       {
         id: 'note-shortcuts',
         folderId: 'notes-default',
-        title: 'Quick Tips & Shortcuts',
-        snippet: 'Keyboard shortcuts and tips for getting the most out of Doff Notes...',
+        title: 'Keyboard Shortcuts & Tips',
+        snippet: 'Master Doff Notes with quick keyboard shortcuts...',
         contentHtml: `
-          <h1>Quick Tips &amp; Shortcuts</h1>
-          <p>Here are a few handy shortcuts to help you write faster:</p>
+          <h1>Keyboard Shortcuts &amp; Tips</h1>
+          <p>Write faster without leaving your keyboard:</p>
           <ul>
+            <li><code>Ctrl + K</code> &mdash; Command Palette (search notes, switch theme, quick actions)</li>
             <li><code>Ctrl + N</code> &mdash; Create a new note</li>
-            <li><code>Ctrl + B</code> &mdash; Bold text</li>
-            <li><code>Ctrl + I</code> &mdash; Italic text</li>
-            <li><code>Ctrl + U</code> &mdash; Underline text</li>
-            <li><code>Ctrl + Shift + 9</code> &mdash; Interactive Checklist</li>
+            <li><code>Ctrl + S</code> &mdash; Force save &amp; trigger Cloud Sync</li>
+            <li><code>Ctrl + \\</code> &mdash; Collapse / show Folders sidebar</li>
+            <li><code>Ctrl + Shift + L</code> &mdash; Collapse / show Notes list</li>
+            <li><code>Ctrl + Shift + F</code> &mdash; Focus Mode (<code>Esc</code> to exit)</li>
+            <li><code>Ctrl + Shift + 9</code> &mdash; Checklist</li>
           </ul>
-          <h2>Checklist Demo</h2>
+          <h2>Quick Checklist</h2>
           <ul data-type="taskList">
-            <li data-type="taskItem" data-checked="true">Install Doff Notes</li>
-            <li data-type="taskItem" data-checked="false">Create custom subfolders</li>
-            <li data-type="taskItem" data-checked="false">Export notes for Mac import</li>
+            <li data-type="taskItem" data-checked="true">Upgrade to redesigned Doff Notes</li>
+            <li data-type="taskItem" data-checked="false">Connect Cloud Sync in Settings (optional)</li>
+            <li data-type="taskItem" data-checked="false">Press Ctrl+K to test Spotlight Search</li>
           </ul>
+          <p></p>
         `,
         isPinned: false,
         isDeleted: false,
         deletedAt: null,
         isLocked: false,
-        tags: ['tips', 'shortcuts'],
+        tags: ['tips'],
         thumbnail: null,
-        createdAt: now - 86400000,
-        updatedAt: now - 86400000,
+        createdAt: now - 3600000,
+        updatedAt: now - 3600000,
       },
     ],
     settings: {
@@ -95,7 +213,15 @@ function getInitialDatabase(): unknown {
       viewMode: 'list',
       lockVerifier: null,
       lockHint: '',
+      cloudSync: {
+        provider: 'none',
+        autoSync: true,
+        lastSyncedAt: null,
+        lastSyncStatus: 'idle',
+      },
     },
+    deletedFolderIds: {},
+    permanentlyDeletedNoteIds: {},
   };
 }
 
@@ -106,13 +232,13 @@ function createWindow(): void {
   }
 
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 820,
+    width: 1280,
+    height: 840,
     minWidth: 780,
-    minHeight: 500,
+    minHeight: 520,
     title: 'Doff Notes',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    frame: false, // Clean custom frame with smooth controls
+    frame: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
@@ -120,12 +246,20 @@ function createWindow(): void {
       sandbox: false,
       spellcheck: true,
     },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#fbfbfa',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0c10' : '#f8fafc',
     show: false,
   });
 
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
+  });
+
+  // Always open external URLs in the system's real web browser instead of spawning blank Chromium windows
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -146,24 +280,37 @@ function createWindow(): void {
   });
 }
 
-// Convert HTML to clean Apple Notes / CommonMark markdown
-function simpleHtmlToMarkdown(html: string): string {
+// Clean HTML to Markdown for Apple Notes export
+function richHtmlToMarkdown(html: string): string {
   if (!html) return '';
   return html
-    .replace(/<h1>(.*?)<\/h1>/gi, '# $1\n\n')
-    .replace(/<h2>(.*?)<\/h2>/gi, '## $1\n\n')
-    .replace(/<h3>(.*?)<\/h3>/gi, '### $1\n\n')
-    .replace(/<li data-type="taskItem" data-checked="true">(.*?)<\/li>/gi, '- [x] $1\n')
-    .replace(/<li data-type="taskItem" data-checked="false">(.*?)<\/li>/gi, '- [ ] $1\n')
-    .replace(/<li>(.*?)<\/li>/gi, '- $1\n')
-    .replace(/<p>(.*?)<\/p>/gi, '$1\n\n')
-    .replace(/<hr\/?>/gi, '---\n\n')
-    .replace(/<br\/?>/gi, '\n')
+    .replace(/<h1[^>]*>(.*?)<\/h1>/gi, '# $1\n\n')
+    .replace(/<h2[^>]*>(.*?)<\/h2>/gi, '## $1\n\n')
+    .replace(/<h3[^>]*>(.*?)<\/h3>/gi, '### $1\n\n')
+    .replace(/<li[^>]*data-type="taskItem"[^>]*data-checked="true"[^>]*>(.*?)<\/li>/gis, '- [x] $1\n')
+    .replace(/<li[^>]*data-type="taskItem"[^>]*data-checked="false"[^>]*>(.*?)<\/li>/gis, '- [ ] $1\n')
+    .replace(/<li[^>]*>(.*?)<\/li>/gis, '- $1\n')
+    .replace(/<strong[^>]*>(.*?)<\/strong>/gis, '**$1**')
+    .replace(/<b[^>]*>(.*?)<\/b>/gis, '**$1**')
+    .replace(/<em[^>]*>(.*?)<\/em>/gis, '*$1*')
+    .replace(/<i[^>]*>(.*?)<\/i>/gis, '*$1*')
+    .replace(/<code[^>]*>(.*?)<\/code>/gis, '`$1`')
+    .replace(/<a[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gis, '[$2]($1)')
+    .replace(/<img[^>]*src="([^"]*)"[^>]*>/gis, '![image]($1)\n\n')
+    .replace(/<div[^>]*data-link-card[^>]*data-url="([^"]*)"[^>]*><\/div>/gis, '[$1]($1)\n\n')
+    .replace(/<p[^>]*>(.*?)<\/p>/gis, '$1\n\n')
+    .replace(/<hr\s*\/?>/gi, '---\n\n')
+    .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-// Build hierarchical folder path for folder export
 function getFolderPath(folderId: string, folders: any[]): string {
   if (folderId === 'notes-default') return 'Notes';
   if (folderId === 'quick-notes') return 'Quick Notes';
@@ -171,7 +318,7 @@ function getFolderPath(folderId: string, folders: any[]): string {
   const folder = folders.find((f: any) => f.id === folderId);
   if (!folder) return 'Notes';
 
-  const cleanName = folder.name.replace(/[/\\?%*:|"<>]/g, '_');
+  const cleanName = (folder.name || 'Folder').replace(/[/\\?%*:|"<>]/g, '_');
   if (folder.parentId) {
     const parentPath = getFolderPath(folder.parentId, folders);
     return path.join(parentPath, cleanName);
@@ -182,24 +329,20 @@ function getFolderPath(folderId: string, folders: any[]): string {
 function exportDatabaseToFolder(data: any, targetDir: string): boolean {
   try {
     const notesRootDir = path.join(targetDir, 'Doff Notes');
-    if (!fs.existsSync(notesRootDir)) {
-      fs.mkdirSync(notesRootDir, { recursive: true });
-    }
+    fs.mkdirSync(notesRootDir, { recursive: true });
 
-    // 1. Save master JSON backup in targetDir
+    // Master JSON backup
     const backupPath = path.join(notesRootDir, 'Notes-Backup.json');
     fs.writeFileSync(backupPath, JSON.stringify(data, null, 2), 'utf-8');
 
     const folders = Array.isArray(data.folders) ? data.folders : [];
-
-    // 2. Ensure each folder and subfolder directory exists
     for (const f of folders) {
       const relPath = getFolderPath(f.id, folders);
-      const absDir = path.join(notesRootDir, relPath);
-      fs.mkdirSync(absDir, { recursive: true });
+      fs.mkdirSync(path.join(notesRootDir, relPath), { recursive: true });
     }
 
-    // 3. Mirror each note as clean .md markdown (ready for Apple Notes Mac import)
+    const usedPaths = new Set<string>();
+
     if (Array.isArray(data.notes)) {
       for (const note of data.notes) {
         if (note.isDeleted) continue;
@@ -207,12 +350,18 @@ function exportDatabaseToFolder(data: any, targetDir: string): boolean {
         const folderDir = path.join(notesRootDir, relFolderPath);
         fs.mkdirSync(folderDir, { recursive: true });
 
-        const safeTitle = (note.title || 'Untitled Note').replace(/[/\\?%*:|"<>]/g, '_');
-        const notePath = path.join(folderDir, `${safeTitle}.md`);
+        const baseTitle = (note.title || 'Untitled Note').replace(/[/\\?%*:|"<>]/g, '_').slice(0, 80) || 'Untitled Note';
+        let notePath = path.join(folderDir, `${baseTitle}.md`);
+        let counter = 2;
+        while (usedPaths.has(notePath.toLowerCase())) {
+          notePath = path.join(folderDir, `${baseTitle} (${counter}).md`);
+          counter++;
+        }
+        usedPaths.add(notePath.toLowerCase());
 
         const content = note.isLocked
           ? `<!-- LOCKED NOTE -->\n# ${note.title}\n*(This note is password protected)*`
-          : simpleHtmlToMarkdown(note.contentHtml);
+          : richHtmlToMarkdown(note.contentHtml);
 
         fs.writeFileSync(notePath, content, 'utf-8');
       }
@@ -224,21 +373,55 @@ function exportDatabaseToFolder(data: any, targetDir: string): boolean {
   }
 }
 
-// IPC Handlers
+// ---------- IPC Handlers ----------
+
 ipcMain.handle('notes:load-database', async () => {
   const dbPath = getDbPath();
-  try {
-    if (fs.existsSync(dbPath)) {
-      const data = fs.readFileSync(dbPath, 'utf-8');
-      return JSON.parse(data);
+
+  // 1. Try primary database
+  if (fs.existsSync(dbPath)) {
+    try {
+      const raw = fs.readFileSync(dbPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
+        // Ensure a fresh startup snapshot exists
+        createSnapshotIfNeeded(raw, parsed.notes.length, false);
+        return { ...parsed, _recoveredFrom: null };
+      }
+    } catch (err) {
+      console.error('Primary database unreadable or corrupt:', err);
+      // Preserve corrupt file for user inspection — NEVER destroy it!
+      try {
+        const corruptCopy = path.join(getUserDataDir(), `notes-database.corrupt-${Date.now()}.json`);
+        fs.copyFileSync(dbPath, corruptCopy);
+      } catch {}
     }
-  } catch (err) {
-    console.error('Failed to load database file:', err);
+
+    // 2. Primary failed — attempt automatic recovery from backup/snapshot
+    const backup = findLatestValidBackup();
+    if (backup) {
+      try {
+        safeWriteAtomic(dbPath, JSON.stringify(backup.data, null, 2));
+        return { ...backup.data, _recoveredFrom: backup.source };
+      } catch {}
+      return { ...backup.data, _recoveredFrom: backup.source };
+    }
+  } else {
+    // Primary missing — check if backup exists before creating initial DB!
+    const backup = findLatestValidBackup();
+    if (backup) {
+      try {
+        safeWriteAtomic(dbPath, JSON.stringify(backup.data, null, 2));
+        return { ...backup.data, _recoveredFrom: backup.source };
+      } catch {}
+      return { ...backup.data, _recoveredFrom: backup.source };
+    }
   }
+
+  // 3. First ever run — create clean initial database
   const initial = getInitialDatabase();
   try {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    fs.writeFileSync(dbPath, JSON.stringify(initial, null, 2), 'utf-8');
+    safeWriteAtomic(dbPath, JSON.stringify(initial, null, 2));
   } catch (err) {
     console.error('Failed to write initial database file:', err);
   }
@@ -246,15 +429,316 @@ ipcMain.handle('notes:load-database', async () => {
 });
 
 ipcMain.handle('notes:save-database', async (_event, data: any) => {
-  const dbPath = getDbPath();
+  writeQueue = writeQueue.then(async () => {
+    const dbPath = getDbPath();
+    const bakPath = getBackupDbPath();
+    try {
+      if (!data || !Array.isArray(data.notes) || !Array.isArray(data.folders)) {
+        console.error('Refusing to save invalid database payload');
+        return false;
+      }
+
+      const serialized = JSON.stringify(data, null, 2);
+
+      // Rotate previous valid database into .bak before replacing
+      if (fs.existsSync(dbPath)) {
+        try {
+          fs.copyFileSync(dbPath, bakPath);
+        } catch {}
+      }
+
+      safeWriteAtomic(dbPath, serialized);
+      createSnapshotIfNeeded(serialized, data.notes.length, false);
+      return true;
+    } catch (err) {
+      console.error('Failed to save database file:', err);
+      return false;
+    }
+  });
+
+  return writeQueue;
+});
+
+ipcMain.handle('notes:create-manual-snapshot', async (_event, data: any) => {
   try {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-    const tempPath = `${dbPath}.tmp`;
-    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tempPath, dbPath);
+    const serialized = JSON.stringify(data, null, 2);
+    createSnapshotIfNeeded(serialized, Array.isArray(data?.notes) ? data.notes.length : 0, true);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('notes:list-backups', async () => {
+  const backupsDir = getBackupsDir();
+  const result: Array<{ filename: string; createdAt: number; noteCount: number; sizeBytes: number }> = [];
+  if (!fs.existsSync(backupsDir)) return result;
+
+  const files = fs
+    .readdirSync(backupsDir)
+    .filter((f) => f.startsWith('snapshot-') && f.endsWith('.json'))
+    .sort()
+    .reverse();
+
+  for (const filename of files) {
+    try {
+      const fullPath = path.join(backupsDir, filename);
+      const stat = fs.statSync(fullPath);
+      const countMatch = filename.match(/-n(\d+)\.json$/);
+      let noteCount = countMatch ? parseInt(countMatch[1], 10) : 0;
+      if (!countMatch) {
+        const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf-8'));
+        noteCount = Array.isArray(parsed?.notes) ? parsed.notes.length : 0;
+      }
+      result.push({
+        filename,
+        createdAt: stat.mtimeMs,
+        noteCount,
+        sizeBytes: stat.size,
+      });
+    } catch {}
+  }
+
+  return result;
+});
+
+ipcMain.handle('notes:restore-backup', async (_event, filename: string) => {
+  try {
+    const safeName = path.basename(filename);
+    const snapPath = path.join(getBackupsDir(), safeName);
+    if (!fs.existsSync(snapPath)) return null;
+
+    const raw = fs.readFileSync(snapPath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.notes) || !Array.isArray(parsed.folders)) {
+      return null;
+    }
+
+    // Save current DB as a safety snapshot before overwriting!
+    const dbPath = getDbPath();
+    if (fs.existsSync(dbPath)) {
+      try {
+        const currentRaw = fs.readFileSync(dbPath, 'utf-8');
+        const currentParsed = JSON.parse(currentRaw);
+        createSnapshotIfNeeded(currentRaw, currentParsed?.notes?.length || 0, true);
+      } catch {}
+    }
+
+    safeWriteAtomic(dbPath, JSON.stringify(parsed, null, 2));
+    return parsed;
+  } catch (err) {
+    console.error('Failed to restore backup:', err);
+    return null;
+  }
+});
+
+// Save pasted/uploaded image to local media folder and return light doff-media:// URL
+ipcMain.handle('notes:save-media', async (_event, dataUrl: string) => {
+  try {
+    const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!match) return dataUrl;
+
+    const mimeType = match[1];
+    const base64Body = match[2];
+    let ext = 'png';
+    if (mimeType.includes('jpeg') || mimeType.includes('jpg')) ext = 'jpg';
+    else if (mimeType.includes('webp')) ext = 'webp';
+    else if (mimeType.includes('gif')) ext = 'gif';
+    else if (mimeType.includes('svg')) ext = 'svg';
+
+    const buffer = Buffer.from(base64Body, 'base64');
+    const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 20);
+    const filename = `${hash}.${ext}`;
+
+    const mediaDir = getMediaDir();
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const filePath = path.join(mediaDir, filename);
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, buffer);
+    }
+
+    return `doff-media://local/${filename}`;
+  } catch (err) {
+    console.error('Failed to store media attachment:', err);
+    return dataUrl;
+  }
+});
+
+// Open external link safely in default browser
+ipcMain.handle('notes:open-external', async (_event, url: string) => {
+  if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
+    await shell.openExternal(url);
+    return true;
+  }
+  return false;
+});
+
+// Fetch link preview metadata (YouTube oEmbed or HTML OpenGraph meta) cleanly with timeout
+ipcMain.handle('notes:fetch-link-metadata', async (_event, rawUrl: string) => {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4500);
+
+  const extractDomain = (u: string) => {
+    try {
+      return new URL(u).hostname.replace(/^www\./, '');
+    } catch {
+      return 'link';
+    }
+  };
+
+  const ytMatch = rawUrl.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|shorts\/))([\w-]{11})/
+  );
+  const ytId = ytMatch ? ytMatch[1] : null;
+  const domain = extractDomain(rawUrl);
+
+  try {
+    if (ytId) {
+      const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+        `https://www.youtube.com/watch?v=${ytId}`
+      )}&format=json`;
+      const res = await fetch(oembedUrl, { signal: controller.signal });
+      clearTimeout(timeout);
+      if (res.ok) {
+        const json: any = await res.json();
+        return {
+          url: rawUrl,
+          title: json.title || 'YouTube Video',
+          description: json.author_name ? `YouTube • ${json.author_name}` : 'youtube.com',
+          image: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+          domain: 'youtube.com',
+          videoId: ytId,
+        };
+      }
+      return {
+        url: rawUrl,
+        title: 'YouTube Video',
+        description: 'Click to watch on YouTube',
+        image: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+        domain: 'youtube.com',
+        videoId: ytId,
+      };
+    }
+
+    const res = await fetch(rawUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      return { url: rawUrl, title: domain, description: rawUrl, image: null, domain, videoId: null };
+    }
+
+    const html = await res.text();
+    const headChunk = html.slice(0, 60000);
+
+    const getMeta = (prop: string): string | null => {
+      const r1 = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']`, 'i');
+      const r2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i');
+      return headChunk.match(r1)?.[1] || headChunk.match(r2)?.[1] || null;
+    };
+
+    const titleTag = headChunk.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim();
+    const title = getMeta('og:title') || getMeta('twitter:title') || titleTag || domain;
+    const description = getMeta('og:description') || getMeta('description') || rawUrl;
+    let image = getMeta('og:image') || getMeta('twitter:image') || null;
+    if (image && image.startsWith('/')) {
+      try {
+        image = new URL(image, rawUrl).toString();
+      } catch {}
+    }
+
+    return {
+      url: rawUrl,
+      title: title.slice(0, 140),
+      description: description.slice(0, 180),
+      image,
+      domain,
+      videoId: null,
+    };
+  } catch {
+    clearTimeout(timeout);
+    return {
+      url: rawUrl,
+      title: ytId ? 'YouTube Video' : domain,
+      description: rawUrl,
+      image: ytId ? `https://img.youtube.com/vi/${ytId}/hqdefault.jpg` : null,
+      domain,
+      videoId: ytId,
+    };
+  }
+});
+
+// Cloud Folder Sync IPC (Works seamlessly with OneDrive, Google Drive Desktop, Dropbox, etc.)
+ipcMain.handle('notes:pick-cloud-folder', async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Cloud Folder (OneDrive, Google Drive, Dropbox, etc.)',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return result.filePaths[0];
+});
+
+ipcMain.handle('notes:cloud-folder-read', async (_event, folderPath: string) => {
+  try {
+    if (!folderPath || !fs.existsSync(folderPath)) return null;
+    const syncFile = path.join(folderPath, 'doff-notes-cloud.json');
+    if (!fs.existsSync(syncFile)) return null;
+
+    // Also pull any new media files from cloud media folder to local media folder
+    const cloudMediaDir = path.join(folderPath, 'media');
+    const localMediaDir = getMediaDir();
+    if (fs.existsSync(cloudMediaDir)) {
+      fs.mkdirSync(localMediaDir, { recursive: true });
+      for (const file of fs.readdirSync(cloudMediaDir)) {
+        const src = path.join(cloudMediaDir, file);
+        const dest = path.join(localMediaDir, file);
+        if (!fs.existsSync(dest) && fs.statSync(src).isFile()) {
+          try {
+            fs.copyFileSync(src, dest);
+          } catch {}
+        }
+      }
+    }
+
+    const raw = fs.readFileSync(syncFile, 'utf-8');
+    return JSON.parse(raw);
+  } catch (err) {
+    console.error('Failed to read cloud folder sync file:', err);
+    return null;
+  }
+});
+
+ipcMain.handle('notes:cloud-folder-write', async (_event, folderPath: string, data: any) => {
+  try {
+    if (!folderPath) return false;
+    fs.mkdirSync(folderPath, { recursive: true });
+
+    // Sync local media folder -> cloud media folder
+    const localMediaDir = getMediaDir();
+    const cloudMediaDir = path.join(folderPath, 'media');
+    if (fs.existsSync(localMediaDir)) {
+      fs.mkdirSync(cloudMediaDir, { recursive: true });
+      for (const file of fs.readdirSync(localMediaDir)) {
+        const src = path.join(localMediaDir, file);
+        const dest = path.join(cloudMediaDir, file);
+        if (!fs.existsSync(dest) && fs.statSync(src).isFile()) {
+          try {
+            fs.copyFileSync(src, dest);
+          } catch {}
+        }
+      }
+    }
+
+    const syncFile = path.join(folderPath, 'doff-notes-cloud.json');
+    safeWriteAtomic(syncFile, JSON.stringify(data, null, 2));
     return true;
   } catch (err) {
-    console.error('Failed to save database file:', err);
+    console.error('Failed to write cloud folder sync file:', err);
     return false;
   }
 });
@@ -269,6 +753,32 @@ ipcMain.handle('notes:export-all-to-folder', async (_event, data: any) => {
   return exportDatabaseToFolder(data, result.filePaths[0]);
 });
 
+function resolveMediaUrlsToDataUrls(html: string): string {
+  if (!html || !html.includes('doff-media://')) return html;
+  return html.replace(/doff-media:\/\/local\/([^"'\s)]+)/gi, (fullMatch, rawFile) => {
+    try {
+      const filename = path.basename(decodeURIComponent(rawFile));
+      const filePath = path.join(getMediaDir(), filename);
+      if (!fs.existsSync(filePath)) return fullMatch;
+      const ext = path.extname(filename).toLowerCase().replace('.', '');
+      const mime =
+        ext === 'jpg' || ext === 'jpeg'
+          ? 'image/jpeg'
+          : ext === 'webp'
+          ? 'image/webp'
+          : ext === 'gif'
+          ? 'image/gif'
+          : ext === 'svg'
+          ? 'image/svg+xml'
+          : 'image/png';
+      const b64 = fs.readFileSync(filePath).toString('base64');
+      return `data:${mime};base64,${b64}`;
+    } catch {
+      return fullMatch;
+    }
+  });
+}
+
 ipcMain.handle('notes:export-pdf', async (_event, htmlContent: string, title: string) => {
   if (!mainWindow) return false;
 
@@ -279,6 +789,8 @@ ipcMain.handle('notes:export-pdf', async (_event, htmlContent: string, title: st
   });
 
   if (!filePath) return false;
+
+  const resolvedHtml = resolveMediaUrlsToDataUrls(htmlContent);
 
   const printWindow = new BrowserWindow({
     show: false,
@@ -300,7 +812,7 @@ ipcMain.handle('notes:export-pdf', async (_event, htmlContent: string, title: st
             text-align: left;
           }
           h1, h2, h3 { color: #111; text-align: left; }
-          img { max-width: 100%; height: auto; }
+          img { max-width: 100%; height: auto; border-radius: 6px; }
           table { border-collapse: collapse; width: 100%; margin: 16px 0; }
           th, td { border: 1px solid #ccc; padding: 8px 12px; }
           pre { background: #f4f4f4; padding: 12px; border-radius: 6px; }
@@ -309,7 +821,7 @@ ipcMain.handle('notes:export-pdf', async (_event, htmlContent: string, title: st
         </style>
       </head>
       <body>
-        ${htmlContent}
+        ${resolvedHtml}
       </body>
     </html>
   `;
@@ -361,6 +873,21 @@ ipcMain.on('window:maximize', () => {
 ipcMain.on('window:close', () => mainWindow?.close());
 
 app.whenReady().then(() => {
+  // Handle doff-media://local/<filename> protocol safely
+  protocol.handle('doff-media', (request) => {
+    try {
+      const url = new URL(request.url);
+      const filename = path.basename(decodeURIComponent(url.pathname));
+      const fullPath = path.join(getMediaDir(), filename);
+      if (fs.existsSync(fullPath)) {
+        return net.fetch(pathToFileURL(fullPath).toString());
+      }
+    } catch (err) {
+      console.error('doff-media protocol error:', err);
+    }
+    return new Response('Not found', { status: 404 });
+  });
+
   createWindow();
 
   app.on('activate', () => {

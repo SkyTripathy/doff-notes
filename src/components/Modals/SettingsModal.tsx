@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import {
   Settings,
   X,
@@ -10,50 +10,106 @@ import {
   ShieldCheck,
   Apple,
   Lock,
+  Cloud,
+  FolderSync,
+  Github,
+  RefreshCw,
+  History,
+  RotateCcw,
+  CheckCircle2,
+  HardDrive,
+  ExternalLink,
 } from 'lucide-react';
 import { useNotes } from '../../context/NotesContext';
-import { ThemeMode } from '../../types/note';
-import { exportMarkdownFile, saveDatabase, exportAllToFolder } from '../../services/storage';
+import { BackupSnapshotInfo, CloudProvider, ThemeMode } from '../../types/note';
+import {
+  exportMarkdownFile,
+  saveDatabase,
+  exportAllToFolder,
+  listBackups,
+  restoreBackup,
+  openExternalUrl,
+} from '../../services/storage';
+import { pickCloudSyncFolder } from '../../services/cloudSync';
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: 'general' | 'cloud' | 'backups' | 'export';
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose }) => {
-  const { settings, setTheme, notes, folders, noteCounts } = useNotes();
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  onClose,
+  initialTab = 'general',
+}) => {
+  const {
+    settings,
+    setTheme,
+    folders,
+    noteCounts,
+    updateCloudSync,
+    syncNow,
+    isSyncing,
+    applyDatabaseRestore,
+    takeManualSnapshot,
+    getCurrentDatabase,
+    addToast,
+  } = useNotes();
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [activeTab, setActiveTab] = useState<'general' | 'cloud' | 'backups' | 'export'>(initialTab);
+  const [backups, setBackups] = useState<BackupSnapshotInfo[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+
+  const cloud = settings.cloudSync || { provider: 'none', autoSync: true };
+  const [githubTokenInput, setGithubTokenInput] = useState(cloud.githubToken || '');
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setGithubTokenInput(settings.cloudSync?.githubToken || '');
+    }
+  }, [isOpen, initialTab, settings.cloudSync?.githubToken]);
+
+  const refreshBackups = async () => {
+    setLoadingBackups(true);
+    try {
+      const list = await listBackups();
+      setBackups(list);
+    } finally {
+      setLoadingBackups(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && activeTab === 'backups') {
+      refreshBackups();
+    }
+  }, [isOpen, activeTab]);
 
   if (!isOpen) return null;
 
   const handleExportFolderForAppleNotes = async () => {
-    const currentDb = {
-      version: 1,
-      folders,
-      notes,
-      settings,
-    };
-    const ok = await exportAllToFolder(currentDb);
+    const ok = await exportAllToFolder(getCurrentDatabase());
     if (ok) {
-      alert(
-        'Export complete! The "Doff Notes" folder has been created with all your notes and subfolders as Markdown (.md) files.\n\nYou can now copy this folder to a Mac and import it into Apple Notes via File > Import to Notes...!'
-      );
+      addToast({
+        type: 'success',
+        message: 'Exported Markdown folders for Apple Notes!',
+      });
     }
   };
 
   const handleExportBackup = async () => {
     const backupData = {
-      version: 1,
+      ...getCurrentDatabase(),
       exportedAt: new Date().toISOString(),
-      folders,
-      notes,
-      settings,
     };
-    const jsonStr = JSON.stringify(backupData, null, 2);
-    await exportMarkdownFile(
-      jsonStr,
+    const ok = await exportMarkdownFile(
+      JSON.stringify(backupData, null, 2),
       `doff-notes-backup-${new Date().toISOString().slice(0, 10)}.json`
     );
+    if (ok) addToast({ type: 'success', message: 'JSON backup exported' });
   };
 
   const handleImportBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -66,18 +122,63 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
         if (typeof reader.result === 'string') {
           const parsed = JSON.parse(reader.result);
           if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
+            await takeManualSnapshot();
             await saveDatabase(parsed);
-            window.location.reload();
+            applyDatabaseRestore(parsed);
+            onClose();
           } else {
-            alert('Invalid backup file format.');
+            addToast({ type: 'error', message: 'Invalid backup file format.' });
           }
         }
       } catch {
-        alert('Failed to read or parse backup file.');
+        addToast({ type: 'error', message: 'Failed to read backup file.' });
       }
     };
     reader.readAsText(file);
     if (e.target) e.target.value = '';
+  };
+
+  const handleRestoreSnapshot = async (filename: string) => {
+    const restored = await restoreBackup(filename);
+    if (restored) {
+      applyDatabaseRestore(restored);
+      onClose();
+    } else {
+      addToast({ type: 'error', message: 'Could not restore snapshot.' });
+    }
+  };
+
+  const handlePickCloudFolder = async () => {
+    const picked = await pickCloudSyncFolder();
+    if (picked) {
+      updateCloudSync({ provider: 'folder', folderPath: picked, autoSync: true });
+      addToast({ type: 'success', message: 'Cloud folder connected! Syncing...' });
+      setTimeout(() => syncNow(false), 150);
+    }
+  };
+
+  const handleConnectGitHub = () => {
+    if (!githubTokenInput.trim()) {
+      addToast({ type: 'warning', message: 'Paste a GitHub Personal Access Token first.' });
+      return;
+    }
+    updateCloudSync({
+      provider: 'github',
+      githubToken: githubTokenInput.trim(),
+      autoSync: true,
+    });
+    addToast({ type: 'success', message: 'GitHub Cloud configured! Syncing...' });
+    setTimeout(() => syncNow(false), 150);
+  };
+
+  const setProvider = (provider: CloudProvider) => {
+    updateCloudSync({ provider });
+  };
+
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
   return (
@@ -85,15 +186,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
       <div
         className="modal-box"
         onClick={(e) => e.stopPropagation()}
-        style={{ width: '500px', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
+        style={{ width: '580px', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Settings size={18} color="var(--accent)" />
+            <Settings size={17} color="var(--accent)" />
             <span style={{ fontSize: '15px', fontWeight: 600 }}>Preferences</span>
           </div>
-          <button className="icon-btn" onClick={onClose}>
+          <button type="button" className="icon-btn sm" onClick={onClose}>
             <X size={16} />
+          </button>
+        </div>
+
+        {/* Clean Tab Bar */}
+        <div className="settings-tabs">
+          <button
+            type="button"
+            className={`settings-tab ${activeTab === 'general' ? 'active' : ''}`}
+            onClick={() => setActiveTab('general')}
+          >
+            <Sun size={13} />
+            <span>General</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-tab ${activeTab === 'cloud' ? 'active' : ''}`}
+            onClick={() => setActiveTab('cloud')}
+          >
+            <Cloud size={13} />
+            <span>Cloud Sync</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-tab ${activeTab === 'backups' ? 'active' : ''}`}
+            onClick={() => setActiveTab('backups')}
+          >
+            <History size={13} />
+            <span>Backups & Recovery</span>
+          </button>
+          <button
+            type="button"
+            className={`settings-tab ${activeTab === 'export' ? 'active' : ''}`}
+            onClick={() => setActiveTab('export')}
+          >
+            <Apple size={13} />
+            <span>Export</span>
           </button>
         </div>
 
@@ -102,202 +239,326 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: '20px',
+            gap: '18px',
             overflowY: 'auto',
-            paddingRight: '12px',
+            flex: 1,
           }}
         >
-          {/* Appearance */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '11px',
-                fontWeight: 700,
-                marginBottom: '8px',
-                color: 'var(--text-secondary)',
-                letterSpacing: '0.04em',
-              }}
-            >
-              APPEARANCE
-            </label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-              {(['light', 'dark', 'system'] as ThemeMode[]).map((mode) => {
-                const isSelected = settings.theme === mode;
-                return (
+          {activeTab === 'general' && (
+            <>
+              <div>
+                <div className="settings-label">APPEARANCE</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+                  {(['light', 'dark', 'system'] as ThemeMode[]).map((mode) => {
+                    const isSelected = settings.theme === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setTheme(mode)}
+                        className={`theme-choice-card ${isSelected ? 'active' : ''}`}
+                      >
+                        {mode === 'light' && <Sun size={18} />}
+                        {mode === 'dark' && <Moon size={18} />}
+                        {mode === 'system' && <Monitor size={18} />}
+                        <span style={{ textTransform: 'capitalize' }}>{mode}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="settings-label">WORKSPACE OVERVIEW</div>
+                <div className="stats-grid">
+                  <div className="stats-card">
+                    <div className="stats-num">{noteCounts.all}</div>
+                    <div className="stats-sub">Active Notes</div>
+                  </div>
+                  <div className="stats-card">
+                    <div className="stats-num">{folders.length}</div>
+                    <div className="stats-sub">Folders</div>
+                  </div>
+                  <div className="stats-card">
+                    <div className="stats-num">{noteCounts.trash}</div>
+                    <div className="stats-sub">In Trash</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="info-callout">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, color: 'var(--accent)' }}>
+                  <ShieldCheck size={16} />
+                  <span>Local-First Safety Guarantee</span>
+                </div>
+                <p style={{ marginTop: '6px' }}>
+                  Your notes are saved atomically on this PC in <code>%APPDATA%\Doff Notes</code> with automatic snapshot backups every 5 minutes during edits. Locked notes are encrypted client-side with AES-256-GCM.
+                </p>
+              </div>
+            </>
+          )}
+
+          {activeTab === 'cloud' && (
+            <>
+              <div className="settings-label">CHOOSE AN EASY CLOUD SYNC METHOD</div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setProvider('none')}
+                  className={`theme-choice-card ${cloud.provider === 'none' ? 'active' : ''}`}
+                >
+                  <HardDrive size={17} />
+                  <span>Local Only</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvider('folder')}
+                  className={`theme-choice-card ${cloud.provider === 'folder' ? 'active' : ''}`}
+                >
+                  <FolderSync size={17} />
+                  <span>Cloud Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvider('github')}
+                  className={`theme-choice-card ${cloud.provider === 'github' ? 'active' : ''}`}
+                >
+                  <Github size={17} />
+                  <span>GitHub Cloud</span>
+                </button>
+              </div>
+
+              {cloud.provider === 'none' && (
+                <div className="settings-panel">
+                  <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '6px' }}>
+                    100% Offline Local Storage Active
+                  </div>
+                  <p style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                    Want automatic sync across devices? Pick either:
+                  </p>
+                  <ul style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6, paddingLeft: '18px', marginTop: '6px' }}>
+                    <li><strong>Cloud Folder (Easiest):</strong> Select your OneDrive, Google Drive Desktop, or Dropbox folder. Windows handles syncing in the background automatically!</li>
+                    <li><strong>GitHub Cloud:</strong> Paste a GitHub token once to store a private secret Gist with full version history.</li>
+                  </ul>
+                </div>
+              )}
+
+              {cloud.provider === 'folder' && (
+                <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                    Pick a folder inside <strong>OneDrive</strong>, <strong>Google Drive</strong>, or <strong>Dropbox</strong>. Doff Notes merges changes safely between devices (including images!).
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div className="cloud-path-box">
+                      {cloud.folderPath || 'No folder selected yet'}
+                    </div>
+                    <button type="button" className="apple-btn" onClick={handlePickCloudFolder}>
+                      Choose Folder
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cloud.provider === 'github' && (
+                <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                    Syncs your notes privately to a <strong>Secret GitHub Gist</strong> on your own account (100% free, zero servers, automatic revision history).
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '8px 10px', borderRadius: '8px', backgroundColor: 'var(--bg-editor)', border: '1px solid var(--border-color)' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                      <strong>Step 1:</strong> Create a token with <code>gist</code> scope pre-selected
+                    </span>
+                    <button
+                      type="button"
+                      className="apple-btn-secondary"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '5px 10px', fontSize: '11.5px', flexShrink: 0 }}
+                      onClick={() => openExternalUrl('https://github.com/settings/tokens/new?scopes=gist&description=Doff+Notes+Cloud+Sync')}
+                    >
+                      <span>Open GitHub</span>
+                      <ExternalLink size={12} />
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                      <strong>Step 2:</strong> Paste your generated token below &amp; click Save
+                    </span>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <input
+                        type="password"
+                        className="lock-input"
+                        style={{ flex: 1, fontSize: '12px' }}
+                        placeholder="Paste GitHub Token (ghp_... or github_pat_...)"
+                        value={githubTokenInput}
+                        onChange={(e) => setGithubTokenInput(e.target.value)}
+                      />
+                      <button type="button" className="apple-btn" onClick={handleConnectGitHub}>
+                        Save &amp; Sync
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {cloud.provider !== 'none' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '10px 14px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--border-color)',
+                    backgroundColor: 'var(--bg-notes-list)',
+                  }}
+                >
+                  <div style={{ fontSize: '12px' }}>
+                    <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {cloud.lastSyncStatus === 'error' ? (
+                        <span style={{ color: '#ef4444' }}>Sync Error: {cloud.lastSyncError}</span>
+                      ) : (
+                        <>
+                          <CheckCircle2 size={14} color="#22c55e" />
+                          <span>
+                            {cloud.lastSyncedAt
+                              ? `Last synced ${new Date(cloud.lastSyncedAt).toLocaleTimeString()}`
+                              : 'Ready to sync'}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
                   <button
-                    key={mode}
-                    onClick={() => setTheme(mode)}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '12px 8px',
-                      borderRadius: '8px',
-                      border: isSelected ? '2px solid var(--accent)' : '1px solid var(--border-color)',
-                      backgroundColor: isSelected ? 'var(--accent-light)' : 'transparent',
-                      color: isSelected ? 'var(--accent)' : 'var(--text-primary)',
-                      fontSize: '12px',
-                      fontWeight: 500,
-                    }}
+                    type="button"
+                    className="apple-btn-secondary"
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 12px', fontSize: '12px' }}
+                    onClick={() => syncNow(false)}
+                    disabled={isSyncing}
                   >
-                    {mode === 'light' && <Sun size={18} />}
-                    {mode === 'dark' && <Moon size={18} />}
-                    {mode === 'system' && <Monitor size={18} />}
-                    <span style={{ textTransform: 'capitalize' }}>{mode}</span>
+                    <RefreshCw size={13} className={isSyncing ? 'spin' : ''} />
+                    <span>{isSyncing ? 'Syncing...' : 'Sync Now'}</span>
                   </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Library Stats */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '11px',
-                fontWeight: 700,
-                marginBottom: '8px',
-                color: 'var(--text-secondary)',
-                letterSpacing: '0.04em',
-              }}
-            >
-              LIBRARY STATS
-            </label>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: '8px',
-                textAlign: 'center',
-                backgroundColor: 'rgba(140, 140, 140, 0.08)',
-                padding: '12px',
-                borderRadius: '8px',
-              }}
-            >
-              <div>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--accent)' }}>
-                  {noteCounts.all}
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Notes</div>
-              </div>
-              <div>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--accent)' }}>
-                  {folders.length}
+              )}
+            </>
+          )}
+
+          {activeTab === 'backups' && (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div className="settings-label" style={{ marginBottom: '2px' }}>
+                    AUTOMATIC RECOVERY SNAPSHOTS
+                  </div>
+                  <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                    Restore any previous state with 1 click if anything ever happens.
+                  </div>
                 </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Folders</div>
-              </div>
-              <div>
-                <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--accent)' }}>
-                  {noteCounts.trash}
-                </div>
-                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>Trash</div>
-              </div>
-            </div>
-          </div>
-
-          {/* Export & Apple Notes Migration */}
-          <div>
-            <label
-              style={{
-                display: 'block',
-                fontSize: '11px',
-                fontWeight: 700,
-                marginBottom: '8px',
-                color: 'var(--text-secondary)',
-                letterSpacing: '0.04em',
-              }}
-            >
-              EXPORT & APPLE NOTES MIGRATION
-            </label>
-
-            <div
-              style={{
-                backgroundColor: 'rgba(140, 140, 140, 0.08)',
-                padding: '14px',
-                borderRadius: '8px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '12px',
-              }}
-            >
-              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                Export your notes as clean Markdown (<code>.md</code>) files with hierarchical subfolders. You can import this folder directly into Apple Notes on Mac via <strong>File &gt; Import to Notes...</strong>
-              </div>
-
-              <button
-                className="apple-btn"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  padding: '9px 14px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                }}
-                onClick={handleExportFolderForAppleNotes}
-              >
-                <Apple size={15} />
-                <span>Export Notes Folder (for Apple Notes / Mac)</span>
-              </button>
-
-              <div style={{ display: 'flex', gap: '8px', paddingTop: '4px' }}>
                 <button
-                  className="apple-btn-secondary"
-                  style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
-                  onClick={handleExportBackup}
+                  type="button"
+                  className="apple-btn"
+                  style={{ fontSize: '12px', padding: '6px 12px' }}
+                  onClick={async () => {
+                    await takeManualSnapshot();
+                    refreshBackups();
+                  }}
                 >
-                  <Download size={14} />
-                  <span>Export Backup (JSON)</span>
+                  + Snapshot Now
                 </button>
-                <button
-                  className="apple-btn-secondary"
-                  style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <Upload size={14} />
-                  <span>Restore Backup</span>
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json"
-                  style={{ display: 'none' }}
-                  onChange={handleImportBackup}
-                />
               </div>
-            </div>
-          </div>
 
-          {/* Privacy & Security */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '8px',
-              padding: '12px',
-              backgroundColor: 'rgba(212, 155, 41, 0.08)',
-              borderRadius: '8px',
-              fontSize: '12px',
-              color: 'var(--text-secondary)',
-              lineHeight: 1.5,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, color: 'var(--accent)' }}>
-              <ShieldCheck size={16} />
-              <span>100% Offline & Private</span>
-            </div>
-            <div>
-              All your notes and folders are stored locally on this machine (<code>%APPDATA%\Doff Notes</code>). No data ever leaves your computer.
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'var(--text-muted)' }}>
-              <Lock size={12} />
-              <span>Locked notes are encrypted client-side with AES-GCM 256-bit.</span>
-            </div>
-          </div>
+              <div className="backup-list">
+                {loadingBackups ? (
+                  <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
+                    Scanning local snapshots...
+                  </div>
+                ) : backups.length === 0 ? (
+                  <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '12px' }}>
+                    No snapshots yet — click "+ Snapshot Now" or continue editing and automatic snapshots will appear here.
+                  </div>
+                ) : (
+                  backups.map((b) => (
+                    <div key={b.filename} className="backup-row">
+                      <div>
+                        <div style={{ fontSize: '12.5px', fontWeight: 600 }}>
+                          {new Date(b.createdAt).toLocaleString()}
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {b.noteCount} notes • {formatBytes(b.sizeBytes)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="apple-btn-secondary"
+                        style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '5px 10px', fontSize: '11.5px' }}
+                        onClick={() => handleRestoreSnapshot(b.filename)}
+                      >
+                        <RotateCcw size={12} />
+                        <span>Restore</span>
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+
+          {activeTab === 'export' && (
+            <>
+              <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  Export all folders and notes as clean Markdown (<code>.md</code>) files ready for native import into <strong>Apple Notes on Mac</strong> (<em>File &gt; Import to Notes...</em>).
+                </div>
+
+                <button
+                  type="button"
+                  className="apple-btn"
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '9px 14px' }}
+                  onClick={handleExportFolderForAppleNotes}
+                >
+                  <Apple size={15} />
+                  <span>Export Notes Folder (for Apple Notes / Mac)</span>
+                </button>
+
+                <div style={{ display: 'flex', gap: '8px', paddingTop: '4px' }}>
+                  <button
+                    type="button"
+                    className="apple-btn-secondary"
+                    style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
+                    onClick={handleExportBackup}
+                  >
+                    <Download size={14} />
+                    <span>Export Backup (.json)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="apple-btn-secondary"
+                    style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Upload size={14} />
+                    <span>Import Backup (.json)</span>
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json"
+                    style={{ display: 'none' }}
+                    onChange={handleImportBackup}
+                  />
+                </div>
+              </div>
+
+              <div className="info-callout">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--text-secondary)' }}>
+                  <Lock size={13} color="var(--accent)" />
+                  <span>Locked notes remain AES-256 encrypted inside JSON backups.</span>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="modal-footer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -306,10 +567,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               Doff Notes
             </span>
             <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              v1.2.1 • 100% Offline
+              v2.0.0 • Reliable Local + Cloud
             </span>
           </div>
-          <button className="apple-btn" onClick={onClose}>
+          <button type="button" className="apple-btn" onClick={onClose}>
             Done
           </button>
         </div>

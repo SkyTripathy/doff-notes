@@ -91,7 +91,7 @@ export const LockNoteModal: React.FC<LockNoteModalProps> = ({ noteId, onClose })
                 width: '28px',
                 height: '28px',
                 borderRadius: '50%',
-                backgroundColor: 'rgba(229, 169, 60, 0.15)',
+                backgroundColor: 'var(--accent-light)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

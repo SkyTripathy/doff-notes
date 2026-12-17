@@ -17,8 +17,10 @@ import {
   ChevronDown,
   Check,
   Video,
+  X,
 } from 'lucide-react';
 import { extractYouTubeVideoId, extractDomain } from './extensions/LinkCard';
+import { fetchLinkMetadata, saveMediaAttachment } from '../../services/storage';
 
 interface RichTextToolbarProps {
   editor: Editor | null;
@@ -35,20 +37,27 @@ const STYLE_OPTIONS = [
 export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const [isStyleMenuOpen, setIsStyleMenuOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
-  // Close style dropdown on outside click
+  const [isStyleMenuOpen, setIsStyleMenuOpen] = useState(false);
+  const [popoverMode, setPopoverMode] = useState<'none' | 'link' | 'card'>('none');
+  const [urlInput, setUrlInput] = useState('');
+  const [isLoadingCard, setIsLoadingCard] = useState(false);
+
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setIsStyleMenuOpen(false);
       }
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setPopoverMode('none');
+      }
     };
-    if (isStyleMenuOpen) {
+    if (isStyleMenuOpen || popoverMode !== 'none') {
       document.addEventListener('mousedown', handleClickOutside);
     }
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, [isStyleMenuOpen]);
+  }, [isStyleMenuOpen, popoverMode]);
 
   if (!editor) return null;
 
@@ -82,10 +91,11 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         if (typeof reader.result === 'string') {
+          const mediaUrl = await saveMediaAttachment(reader.result);
           (editor.chain().focus() as any)
-            .setImage({ src: reader.result, width: '100%', alignment: 'center' })
+            .setImage({ src: mediaUrl, width: '100%', alignment: 'center' })
             .run();
         }
       };
@@ -94,60 +104,68 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
     if (e.target) e.target.value = '';
   };
 
-  const handleInsertLink = () => {
-    const previousUrl = editor.getAttributes('link').href;
-    const url = window.prompt('Enter URL:', previousUrl);
-    if (url === null) return;
-    if (url === '') {
-      editor.chain().focus().extendMarkRange('link').unsetLink().run();
-      return;
-    }
-    editor.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+  const openLinkPopover = () => {
+    const previousUrl = editor.getAttributes('link').href || '';
+    setUrlInput(previousUrl);
+    setPopoverMode(popoverMode === 'link' ? 'none' : 'link');
   };
 
-  const handleInsertVideoCard = () => {
-    const url = window.prompt('Enter YouTube or Web Link for Rich Preview Card:');
-    if (!url || !url.trim()) return;
+  const openCardPopover = () => {
+    setUrlInput('');
+    setPopoverMode(popoverMode === 'card' ? 'none' : 'card');
+  };
 
-    const trimmed = url.trim();
-    const ytId = extractYouTubeVideoId(trimmed);
-    const domain = extractDomain(trimmed);
+  const handleUrlSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = urlInput.trim();
 
-    (editor.chain().focus() as any)
-      .insertContent({
-        type: 'linkCard',
-        attrs: {
-          url: trimmed,
-          videoId: ytId,
-          title: ytId ? 'YouTube Video' : trimmed,
-          domain: domain,
-        },
-      })
-      .run();
+    if (popoverMode === 'link') {
+      if (!raw) {
+        editor.chain().focus().extendMarkRange('link').unsetLink().run();
+      } else {
+        const normalized = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`;
+        editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
+      }
+      setPopoverMode('none');
+      return;
+    }
+
+    if (popoverMode === 'card' && raw) {
+      const normalized = raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`;
+      setIsLoadingCard(true);
+      try {
+        const meta = await fetchLinkMetadata(normalized);
+        (editor.chain().focus() as any)
+          .insertContent([
+            {
+              type: 'linkCard',
+              attrs: {
+                url: meta.url,
+                videoId: meta.videoId || extractYouTubeVideoId(normalized),
+                title: meta.title,
+                description: meta.description || normalized,
+                image: meta.image || null,
+                domain: meta.domain || extractDomain(normalized),
+              },
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      } finally {
+        setIsLoadingCard(false);
+        setPopoverMode('none');
+      }
+    }
   };
 
   return (
-    <div className="rich-toolbar">
-      {/* Custom Apple-style Paragraph / Heading Style Dropdown (Always crystal-clear text) */}
+    <div className="rich-toolbar" style={{ position: 'relative' }}>
+      {/* Custom Apple-style Paragraph / Heading Style Dropdown */}
       <div ref={dropdownRef} style={{ position: 'relative' }}>
         <button
           type="button"
           onClick={() => setIsStyleMenuOpen(!isStyleMenuOpen)}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            border: '1px solid var(--border-color)',
-            backgroundColor: 'var(--bg-window)',
-            color: 'var(--text-primary)',
-            borderRadius: '6px',
-            padding: '3px 8px',
-            fontSize: '12px',
-            fontWeight: 500,
-            cursor: 'pointer',
-            minWidth: '82px',
-            justifyContent: 'space-between',
-          }}
+          className="toolbar-select-btn"
           title="Text Style"
         >
           <span>{currentStyleObj.label}</span>
@@ -176,42 +194,41 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
 
       <div className="toolbar-divider" />
 
-      {/* Bold, Italic, Underline, Strikethrough, Highlight */}
       <button
-        className={`icon-btn ${editor.isActive('bold') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('bold') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleBold().run()}
         title="Bold (Ctrl+B)"
       >
         <Bold size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('italic') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('italic') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleItalic().run()}
         title="Italic (Ctrl+I)"
       >
         <Italic size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('underline') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('underline') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleUnderline().run()}
         title="Underline (Ctrl+U)"
       >
         <UnderlineIcon size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('strike') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('strike') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleStrike().run()}
         title="Strikethrough"
       >
         <Strikethrough size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('highlight') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('highlight') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleHighlight().run()}
         title="Highlight"
       >
@@ -220,26 +237,25 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
 
       <div className="toolbar-divider" />
 
-      {/* Checklist, Bullet List, Numbered List */}
       <button
-        className={`icon-btn ${editor.isActive('taskList') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('taskList') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleTaskList().run()}
-        title="Checklist"
+        title="Checklist (Ctrl+Shift+9)"
       >
         <CheckSquare size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('bulletList') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('bulletList') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleBulletList().run()}
         title="Bullet List"
       >
         <List size={14} />
       </button>
       <button
-        className={`icon-btn ${editor.isActive('orderedList') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('orderedList') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleOrderedList().run()}
         title="Numbered List"
       >
@@ -248,46 +264,38 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
 
       <div className="toolbar-divider" />
 
-      {/* Table */}
       <button
-        className={`icon-btn ${editor.isActive('table') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('table') ? 'active' : ''}`}
         onClick={() =>
-          editor
-            .chain()
-            .focus()
-            .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-            .run()
+          editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
         }
         title="Insert Table"
       >
         <TableIcon size={14} />
       </button>
 
-      {/* Standard Link */}
       <button
-        className={`icon-btn ${editor.isActive('link') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
-        onClick={handleInsertLink}
-        title="Insert Link"
+        type="button"
+        className={`icon-btn sm ${editor.isActive('link') || popoverMode === 'link' ? 'active' : ''}`}
+        onClick={openLinkPopover}
+        title="Insert Inline Link"
       >
         <LinkIcon size={14} />
       </button>
 
-      {/* Video / Rich Link Card (YouTube Thumbnails & Bookmark Cards) */}
       <button
-        className="icon-btn"
-        style={{ width: '28px', height: '28px' }}
-        onClick={handleInsertVideoCard}
-        title="Insert YouTube / Link Preview Card"
+        type="button"
+        className={`icon-btn sm ${popoverMode === 'card' ? 'active' : ''}`}
+        onClick={openCardPopover}
+        title="Insert Rich Link / YouTube Preview Card"
       >
         <Video size={14} />
       </button>
 
-      {/* Image attachment (Resizable) */}
       <button
-        className="icon-btn"
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className="icon-btn sm"
         onClick={() => fileInputRef.current?.click()}
         title="Insert Image (Resizable)"
       >
@@ -301,25 +309,57 @@ export const RichTextToolbar: React.FC<RichTextToolbarProps> = ({ editor }) => {
         onChange={handleInsertImage}
       />
 
-      {/* Code inline */}
       <button
-        className={`icon-btn ${editor.isActive('code') ? 'active' : ''}`}
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className={`icon-btn sm ${editor.isActive('code') ? 'active' : ''}`}
         onClick={() => editor.chain().focus().toggleCode().run()}
         title="Inline Code"
       >
         <Code size={14} />
       </button>
 
-      {/* Horizontal divider line */}
       <button
-        className="icon-btn"
-        style={{ width: '28px', height: '28px' }}
+        type="button"
+        className="icon-btn sm"
         onClick={() => editor.chain().focus().setHorizontalRule().run()}
-        title="Horizontal Line"
+        title="Divider Line"
       >
         <Minus size={14} />
       </button>
+
+      {/* Modern Inline URL / Card Popover (replaces broken window.prompt) */}
+      {popoverMode !== 'none' && (
+        <div ref={popoverRef} className="toolbar-url-popover no-drag">
+          <form onSubmit={handleUrlSubmit} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input
+              type="text"
+              autoFocus
+              className="toolbar-url-input"
+              placeholder={
+                popoverMode === 'card'
+                  ? 'Paste YouTube or website URL...'
+                  : 'https://example.com'
+              }
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setPopoverMode('none');
+              }}
+            />
+            <button type="submit" className="apple-btn" style={{ padding: '4px 10px', fontSize: '11.5px' }} disabled={isLoadingCard}>
+              {isLoadingCard ? 'Loading...' : popoverMode === 'card' ? 'Embed Card' : 'Apply'}
+            </button>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={() => setPopoverMode('none')}
+              title="Cancel"
+            >
+              <X size={13} />
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

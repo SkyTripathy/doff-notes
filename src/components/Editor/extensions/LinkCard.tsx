@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { ReactNodeViewRenderer, NodeViewWrapper, NodeViewProps } from '@tiptap/react';
 import { Play, ExternalLink, Copy, Check, Trash2, Globe, Video } from 'lucide-react';
+import { openExternalUrl } from '../../../services/storage';
 
 export function extractYouTubeVideoId(rawUrl: string): string | null {
   if (!rawUrl) return null;
@@ -25,15 +26,19 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
   deleteNode,
   selected,
 }) => {
-  const { url, videoId, title, domain } = node.attrs;
+  const { url, videoId, title, description, image, domain } = node.attrs;
   const [isPlaying, setIsPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [imageError, setImageError] = useState(false);
 
   const cleanDomain = domain || extractDomain(url);
-  const cleanTitle = title || url;
+  const cleanTitle = title || cleanDomain || url;
+  const cleanDesc = description || url;
   const isYouTube = !!videoId || cleanDomain.includes('youtube.com') || cleanDomain.includes('youtu.be');
   const effectiveVideoId = videoId || extractYouTubeVideoId(url);
+  const previewThumb = isYouTube && effectiveVideoId
+    ? `https://img.youtube.com/vi/${effectiveVideoId}/hqdefault.jpg`
+    : image;
 
   const handleCopy = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -46,31 +51,29 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
 
   const handleOpenExternal = (e: React.MouseEvent) => {
     e.stopPropagation();
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openExternalUrl(url);
   };
 
   return (
     <NodeViewWrapper
       className="link-card-node-wrapper"
       style={{
-        margin: '18px 0',
+        margin: '16px 0',
         userSelect: 'none',
         display: 'block',
       }}
     >
       <div
-        className="apple-link-card-container"
+        className={`apple-link-card-container ${selected ? 'is-selected' : ''}`}
         style={{
           border: selected ? '2px solid var(--accent)' : '1px solid var(--border-color)',
-          borderRadius: '10px',
+          borderRadius: '12px',
           overflow: 'hidden',
-          backgroundColor: 'var(--bg-window)',
+          backgroundColor: 'var(--bg-notes-list)',
           boxShadow: 'var(--shadow-sm)',
-          maxWidth: '680px',
-          transition: 'all 0.15s ease',
+          maxWidth: '640px',
         }}
       >
-        {/* YouTube Video Card */}
         {isYouTube && effectiveVideoId ? (
           <div>
             {isPlaying ? (
@@ -80,6 +83,7 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                   title={cleanTitle}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                   allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -96,7 +100,7 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                 style={{
                   position: 'relative',
                   width: '100%',
-                  height: '240px',
+                  height: '230px',
                   backgroundColor: '#111',
                   cursor: 'pointer',
                   overflow: 'hidden',
@@ -105,9 +109,9 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                   justifyContent: 'center',
                 }}
               >
-                {!imageError ? (
+                {!imageError && previewThumb ? (
                   <img
-                    src={`https://img.youtube.com/vi/${effectiveVideoId}/hqdefault.jpg`}
+                    src={previewThumb}
                     alt={cleanTitle}
                     onError={() => setImageError(true)}
                     style={{
@@ -115,52 +119,40 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                       height: '100%',
                       objectFit: 'cover',
                       display: 'block',
-                      transition: 'transform 0.3s ease',
                     }}
                   />
                 ) : (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      gap: '8px',
-                      color: '#a1a1aa',
-                    }}
-                  >
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px', color: '#a1a1aa' }}>
                     <Video size={36} />
                     <span style={{ fontSize: '13px' }}>YouTube Video</span>
                   </div>
                 )}
 
-                {/* Play Button Overlay */}
                 <div
                   style={{
                     position: 'absolute',
-                    width: '56px',
-                    height: '56px',
+                    width: '54px',
+                    height: '54px',
                     borderRadius: '50%',
-                    backgroundColor: 'rgba(239, 68, 68, 0.92)',
+                    backgroundColor: 'rgba(239, 68, 68, 0.94)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    boxShadow: '0 4px 14px rgba(0, 0, 0, 0.45)',
-                    transition: 'transform 0.15s ease',
+                    boxShadow: '0 6px 18px rgba(0, 0, 0, 0.45)',
                   }}
                 >
-                  <Play size={24} fill="#ffffff" color="#ffffff" style={{ marginLeft: '3px' }} />
+                  <Play size={22} fill="#ffffff" color="#ffffff" style={{ marginLeft: '3px' }} />
                 </div>
 
-                {/* Top Badge */}
                 <div
                   style={{
                     position: 'absolute',
                     top: '10px',
                     left: '10px',
-                    backgroundColor: 'rgba(0, 0, 0, 0.75)',
+                    backgroundColor: 'rgba(0, 0, 0, 0.72)',
                     backdropFilter: 'blur(6px)',
                     color: '#ffffff',
-                    padding: '3px 8px',
+                    padding: '3px 9px',
                     borderRadius: '6px',
                     fontSize: '11px',
                     fontWeight: 600,
@@ -169,13 +161,12 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                     gap: '5px',
                   }}
                 >
-                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
+                  <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#ef4444' }} />
                   <span>YouTube</span>
                 </div>
               </div>
             )}
 
-            {/* Footer */}
             <div
               style={{
                 padding: '10px 14px',
@@ -189,7 +180,7 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div
                   style={{
-                    fontSize: '13px',
+                    fontSize: '13.5px',
                     fontWeight: 600,
                     color: 'var(--text-primary)',
                     whiteSpace: 'nowrap',
@@ -201,11 +192,11 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
                   {cleanTitle}
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                  youtube.com
+                  {cleanDesc}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} className="no-drag">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }} className="no-drag">
                 <button
                   type="button"
                   onClick={handleOpenExternal}
@@ -237,36 +228,31 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
             </div>
           </div>
         ) : (
-          /* General Web Link Bookmark Card */
+          /* Rich Web Link Card (with optional preview thumbnail) */
           <div
+            onClick={handleOpenExternal}
             style={{
-              padding: '12px 14px',
               display: 'flex',
-              alignItems: 'center',
+              alignItems: 'stretch',
               justifyContent: 'space-between',
-              gap: '12px',
+              cursor: 'pointer',
+              minHeight: '78px',
             }}
           >
             <div
               style={{
-                width: '38px',
-                height: '38px',
-                borderRadius: '8px',
-                backgroundColor: 'rgba(212, 155, 41, 0.12)',
+                flex: 1,
+                minWidth: 0,
+                padding: '12px 14px',
                 display: 'flex',
-                alignItems: 'center',
+                flexDirection: 'column',
                 justifyContent: 'center',
-                color: 'var(--accent)',
-                flexShrink: 0,
+                gap: '4px',
               }}
             >
-              <Globe size={20} />
-            </div>
-
-            <div style={{ flex: 1, minWidth: 0 }}>
               <div
                 style={{
-                  fontSize: '13px',
+                  fontSize: '13.5px',
                   fontWeight: 600,
                   color: 'var(--text-primary)',
                   whiteSpace: 'nowrap',
@@ -278,45 +264,63 @@ const LinkCardComponent: React.FC<NodeViewProps> = ({
               </div>
               <div
                 style={{
-                  fontSize: '11px',
-                  color: 'var(--accent)',
-                  marginTop: '2px',
+                  fontSize: '11.5px',
+                  color: 'var(--text-secondary)',
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                 }}
               >
-                {cleanDomain}
+                {cleanDesc}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
+                <Globe size={11} color="var(--accent)" />
+                <span style={{ fontSize: '11px', color: 'var(--accent)', fontWeight: 500 }}>
+                  {cleanDomain}
+                </span>
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }} className="no-drag">
-              <button
-                type="button"
-                onClick={handleOpenExternal}
-                className="icon-btn"
-                title="Open in Browser"
-                style={{ width: '28px', height: '28px' }}
-              >
-                <ExternalLink size={14} />
-              </button>
+            {previewThumb && !imageError && (
+              <div style={{ width: '130px', flexShrink: 0, overflow: 'hidden', borderLeft: '1px solid var(--border-color)' }}>
+                <img
+                  src={previewThumb}
+                  alt={cleanTitle}
+                  onError={() => setImageError(true)}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                gap: '4px',
+                padding: '6px',
+                borderLeft: '1px solid var(--border-color)',
+              }}
+              className="no-drag"
+              onClick={(e) => e.stopPropagation()}
+            >
               <button
                 type="button"
                 onClick={handleCopy}
                 className="icon-btn"
                 title="Copy URL"
-                style={{ width: '28px', height: '28px' }}
+                style={{ width: '26px', height: '26px' }}
               >
-                {copied ? <Check size={14} color="#22c55e" /> : <Copy size={14} />}
+                {copied ? <Check size={13} color="#22c55e" /> : <Copy size={13} />}
               </button>
               <button
                 type="button"
                 onClick={() => deleteNode()}
                 className="icon-btn"
-                title="Delete Card"
-                style={{ width: '28px', height: '28px', color: '#ef4444' }}
+                title="Remove Card"
+                style={{ width: '26px', height: '26px', color: '#ef4444' }}
               >
-                <Trash2 size={14} />
+                <Trash2 size={13} />
               </button>
             </div>
           </div>
@@ -349,6 +353,16 @@ export const LinkCard = Node.create({
         parseHTML: (element) => element.getAttribute('data-title') || '',
         renderHTML: (attributes) => ({ 'data-title': attributes.title }),
       },
+      description: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-description') || '',
+        renderHTML: (attributes) => ({ 'data-description': attributes.description }),
+      },
+      image: {
+        default: null,
+        parseHTML: (element) => element.getAttribute('data-image') || null,
+        renderHTML: (attributes) => ({ 'data-image': attributes.image }),
+      },
       domain: {
         default: '',
         parseHTML: (element) => element.getAttribute('data-domain') || '',
@@ -358,11 +372,7 @@ export const LinkCard = Node.create({
   },
 
   parseHTML() {
-    return [
-      {
-        tag: 'div[data-link-card]',
-      },
-    ];
+    return [{ tag: 'div[data-link-card]' }];
   },
 
   renderHTML({ HTMLAttributes }) {
