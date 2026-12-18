@@ -3,9 +3,19 @@ import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 
-// Register custom scheme for fast, lightweight local media attachments
+// Register custom schemes for fast, lightweight local media attachments
 protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'vector-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
   {
     scheme: 'doff-media',
     privileges: {
@@ -17,9 +27,9 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Set application identity to Doff Notes
-app.setName('Doff Notes');
-app.setAppUserModelId('com.doffnotes.app');
+// Set application identity to Vector Notes
+app.setName('Vector Notes');
+app.setAppUserModelId('com.vectornotes.app');
 
 // Enable GPU optimizations for smooth rendering
 app.commandLine.appendSwitch('enable-gpu-rasterization');
@@ -29,6 +39,8 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 let mainWindow: BrowserWindow | null = null;
 let writeQueue: Promise<boolean> = Promise.resolve(true);
 let lastSnapshotAt = 0;
+let isSafeToClose = false;
+let isClosingInProgress = false;
 
 function getUserDataDir(): string {
   return app.getPath('userData');
@@ -147,10 +159,10 @@ function getInitialDatabase(): any {
       {
         id: 'welcome-note',
         folderId: 'notes-default',
-        title: 'Welcome to Doff Notes',
+        title: 'Welcome to Vector Notes',
         snippet: 'Your fast, private, modern workspace for notes, diagrams, links, and cloud sync...',
         contentHtml: `
-          <h1>Welcome to Doff Notes</h1>
+          <h1>Welcome to Vector Notes</h1>
           <p>Your modern, reliable workspace crafted for daily writing — with automatic backups, instant undo, smart tags, resizable images, rich link previews, and optional cloud sync.</p>
           <h2>✨ Highlights</h2>
           <ul>
@@ -175,7 +187,7 @@ function getInitialDatabase(): any {
         id: 'note-shortcuts',
         folderId: 'notes-default',
         title: 'Keyboard Shortcuts & Tips',
-        snippet: 'Master Doff Notes with quick keyboard shortcuts...',
+        snippet: 'Master Vector Notes with quick keyboard shortcuts...',
         contentHtml: `
           <h1>Keyboard Shortcuts &amp; Tips</h1>
           <p>Write faster without leaving your keyboard:</p>
@@ -190,7 +202,7 @@ function getInitialDatabase(): any {
           </ul>
           <h2>Quick Checklist</h2>
           <ul data-type="taskList">
-            <li data-type="taskItem" data-checked="true">Upgrade to redesigned Doff Notes</li>
+            <li data-type="taskItem" data-checked="true">Upgrade to Vector Notes</li>
             <li data-type="taskItem" data-checked="false">Connect Cloud Sync in Settings (optional)</li>
             <li data-type="taskItem" data-checked="false">Press Ctrl+K to test Spotlight Search</li>
           </ul>
@@ -236,7 +248,7 @@ function createWindow(): void {
     height: 840,
     minWidth: 780,
     minHeight: 520,
-    title: 'Doff Notes',
+    title: 'Vector Notes',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     frame: false,
     webPreferences: {
@@ -246,12 +258,47 @@ function createWindow(): void {
       sandbox: false,
       spellcheck: true,
     },
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0c10' : '#f8fafc',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1E' : '#FAF9F6',
     show: false,
   });
 
+  isSafeToClose = false;
+  isClosingInProgress = false;
+
   mainWindow.once('ready-to-show', () => {
     mainWindow?.show();
+  });
+
+  // Bulletproof close handler: flush editor + finish disk writeQueue before closing window
+  mainWindow.on('close', (e) => {
+    if (isSafeToClose) return;
+    e.preventDefault();
+    if (isClosingInProgress || !mainWindow) return;
+    isClosingInProgress = true;
+
+    const finalizeClose = () => {
+      writeQueue
+        .catch(() => false)
+        .finally(() => {
+          isSafeToClose = true;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.destroy();
+          }
+        });
+    };
+
+    const safetyTimeout = setTimeout(finalizeClose, 1800);
+    ipcMain.once('app:flush-complete', () => {
+      clearTimeout(safetyTimeout);
+      finalizeClose();
+    });
+
+    try {
+      mainWindow.webContents.send('app:flush-before-close');
+    } catch {
+      clearTimeout(safetyTimeout);
+      finalizeClose();
+    }
   });
 
   // Always open external URLs in the system's real web browser instead of spawning blank Chromium windows
@@ -328,7 +375,7 @@ function getFolderPath(folderId: string, folders: any[]): string {
 
 function exportDatabaseToFolder(data: any, targetDir: string): boolean {
   try {
-    const notesRootDir = path.join(targetDir, 'Doff Notes');
+    const notesRootDir = path.join(targetDir, 'Vector Notes');
     fs.mkdirSync(notesRootDir, { recursive: true });
 
     // Master JSON backup
@@ -532,7 +579,7 @@ ipcMain.handle('notes:restore-backup', async (_event, filename: string) => {
   }
 });
 
-// Save pasted/uploaded image to local media folder and return light doff-media:// URL
+// Save pasted/uploaded image to local media folder and return light vector-media:// URL
 ipcMain.handle('notes:save-media', async (_event, dataUrl: string) => {
   try {
     const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
@@ -557,7 +604,7 @@ ipcMain.handle('notes:save-media', async (_event, dataUrl: string) => {
       fs.writeFileSync(filePath, buffer);
     }
 
-    return `doff-media://local/${filename}`;
+    return `vector-media://local/${filename}`;
   } catch (err) {
     console.error('Failed to store media attachment:', err);
     return dataUrl;
@@ -686,8 +733,15 @@ ipcMain.handle('notes:pick-cloud-folder', async () => {
 ipcMain.handle('notes:cloud-folder-read', async (_event, folderPath: string) => {
   try {
     if (!folderPath || !fs.existsSync(folderPath)) return null;
-    const syncFile = path.join(folderPath, 'doff-notes-cloud.json');
-    if (!fs.existsSync(syncFile)) return null;
+    let syncFile = path.join(folderPath, 'vector-notes-cloud.json');
+    if (!fs.existsSync(syncFile)) {
+      const legacySyncFile = path.join(folderPath, 'doff-notes-cloud.json');
+      if (fs.existsSync(legacySyncFile)) {
+        syncFile = legacySyncFile;
+      } else {
+        return null;
+      }
+    }
 
     // Also pull any new media files from cloud media folder to local media folder
     const cloudMediaDir = path.join(folderPath, 'media');
@@ -734,7 +788,7 @@ ipcMain.handle('notes:cloud-folder-write', async (_event, folderPath: string, da
       }
     }
 
-    const syncFile = path.join(folderPath, 'doff-notes-cloud.json');
+    const syncFile = path.join(folderPath, 'vector-notes-cloud.json');
     safeWriteAtomic(syncFile, JSON.stringify(data, null, 2));
     return true;
   } catch (err) {
@@ -746,7 +800,7 @@ ipcMain.handle('notes:cloud-folder-write', async (_event, folderPath: string, da
 ipcMain.handle('notes:export-all-to-folder', async (_event, data: any) => {
   if (!mainWindow) return false;
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select Destination Folder to Export Doff Notes (for Apple Notes import)',
+    title: 'Select Destination Folder to Export Vector Notes (for Apple Notes import)',
     properties: ['openDirectory', 'createDirectory'],
   });
   if (result.canceled || result.filePaths.length === 0) return false;
@@ -754,8 +808,8 @@ ipcMain.handle('notes:export-all-to-folder', async (_event, data: any) => {
 });
 
 function resolveMediaUrlsToDataUrls(html: string): string {
-  if (!html || !html.includes('doff-media://')) return html;
-  return html.replace(/doff-media:\/\/local\/([^"'\s)]+)/gi, (fullMatch, rawFile) => {
+  if (!html || (!html.includes('vector-media://') && !html.includes('doff-media://'))) return html;
+  return html.replace(/(?:vector|doff)-media:\/\/local\/([^"'\s)]+)/gi, (fullMatch, rawFile) => {
     try {
       const filename = path.basename(decodeURIComponent(rawFile));
       const filePath = path.join(getMediaDir(), filename);
@@ -872,9 +926,169 @@ ipcMain.on('window:maximize', () => {
 });
 ipcMain.on('window:close', () => mainWindow?.close());
 
+function getAppVersionString(): string {
+  try {
+    const pkgPath = path.join(__dirname, '..', 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+      if (parsed?.version) return String(parsed.version).replace(/^v/i, '');
+    }
+  } catch {}
+  return app.getVersion().replace(/^v/i, '') || '2.0.0';
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+ipcMain.handle('notes:check-for-updates', async () => {
+  const currentVersion = getAppVersionString();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    let res = await fetch('https://api.github.com/repos/SkyTripathy/vector-notes/releases/latest', {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Vector-Notes-Updater',
+      },
+    });
+    if (res.status === 404) {
+      res = await fetch('https://api.github.com/repos/SkyTripathy/doff-notes/releases/latest', {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'Vector-Notes-Updater',
+        },
+      });
+    }
+    clearTimeout(timeout);
+    if (!res.ok) {
+      return {
+        currentVersion,
+        latestVersion: currentVersion,
+        hasUpdate: false,
+        error: `GitHub returned status ${res.status}`,
+      };
+    }
+
+    const release: any = await res.json();
+    const latestVersion = String(release.tag_name || currentVersion).replace(/^v/i, '');
+    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+    const exeAsset = Array.isArray(release.assets)
+      ? release.assets.find((a: any) => String(a.name || '').toLowerCase().endsWith('.exe'))
+      : null;
+
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate,
+      releaseName: release.name || `v${latestVersion}`,
+      releaseNotes: release.body || '',
+      downloadUrl: exeAsset?.browser_download_url || null,
+      releaseUrl: release.html_url || 'https://github.com/SkyTripathy/vector-notes/releases',
+    };
+  } catch (err: any) {
+    clearTimeout(timeout);
+    return {
+      currentVersion,
+      latestVersion: currentVersion,
+      hasUpdate: false,
+      error: err?.message || 'Unable to reach GitHub. Check your internet connection.',
+    };
+  }
+});
+
+ipcMain.handle('notes:download-and-install-update', async (_event, downloadUrl: string) => {
+  if (!downloadUrl || !downloadUrl.startsWith('https://')) return false;
+  try {
+    const res = await fetch(downloadUrl, {
+      headers: { 'User-Agent': 'Vector-Notes-Updater' },
+    });
+    if (!res.ok || !res.body) return false;
+
+    const total = Number(res.headers.get('content-length') || 0);
+    const destPath = path.join(app.getPath('temp'), 'Vector-Notes-Setup-Update.exe');
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+
+    const reader = res.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.length;
+        if (total > 0) {
+          const pct = Math.min(99, Math.round((received / total) * 100));
+          mainWindow?.webContents.send('update:progress', pct);
+        }
+      }
+    }
+
+    const finalBuf = Buffer.concat(chunks);
+    if (finalBuf.length < 1000000) {
+      return false;
+    }
+
+    fs.writeFileSync(destPath, finalBuf);
+    mainWindow?.webContents.send('update:progress', 100);
+
+    // Wait for any pending DB writes before launching installer
+    await writeQueue.catch(() => false);
+    isSafeToClose = true;
+
+    spawn(destPath, ['/silent'], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => {
+      app.quit();
+    }, 300);
+
+    return true;
+  } catch (err) {
+    console.error('Update download failed:', err);
+    return false;
+  }
+});
+
+function migrateLegacyDoffNotesData(): void {
+  try {
+    const targetDb = getDbPath();
+    if (fs.existsSync(targetDb)) return;
+
+    const legacyDir = path.join(app.getPath('appData'), 'Doff Notes');
+    const legacyDb = path.join(legacyDir, 'notes-database.json');
+    if (!fs.existsSync(legacyDb)) return;
+
+    fs.mkdirSync(getUserDataDir(), { recursive: true });
+    fs.copyFileSync(legacyDb, targetDb);
+
+    const legacyBak = path.join(legacyDir, 'notes-database.bak.json');
+    if (fs.existsSync(legacyBak)) {
+      fs.copyFileSync(legacyBak, getBackupDbPath());
+    }
+    const legacyBackups = path.join(legacyDir, 'backups');
+    if (fs.existsSync(legacyBackups)) {
+      fs.cpSync(legacyBackups, getBackupsDir(), { recursive: true });
+    }
+    const legacyMedia = path.join(legacyDir, 'media');
+    if (fs.existsSync(legacyMedia)) {
+      fs.cpSync(legacyMedia, getMediaDir(), { recursive: true });
+    }
+  } catch (err) {
+    console.warn('Legacy Doff Notes migration note:', err);
+  }
+}
+
 app.whenReady().then(() => {
-  // Handle doff-media://local/<filename> protocol safely
-  protocol.handle('doff-media', (request) => {
+  migrateLegacyDoffNotesData();
+
+  const handleMediaRequest = (request: Request) => {
     try {
       const url = new URL(request.url);
       const filename = path.basename(decodeURIComponent(url.pathname));
@@ -883,10 +1097,13 @@ app.whenReady().then(() => {
         return net.fetch(pathToFileURL(fullPath).toString());
       }
     } catch (err) {
-      console.error('doff-media protocol error:', err);
+      console.error('media protocol error:', err);
     }
     return new Response('Not found', { status: 404 });
-  });
+  };
+
+  protocol.handle('vector-media', handleMediaRequest);
+  protocol.handle('doff-media', handleMediaRequest);
 
   createWindow();
 

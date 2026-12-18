@@ -118,6 +118,11 @@ export const NotesList: React.FC<NotesListProps> = ({
       <div
         key={note.id}
         className={`gallery-card ${isActive ? 'active' : ''}`}
+        draggable={!isTrash}
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/vector-note-id', note.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
         onClick={() => setActiveNoteId(note.id)}
       >
         <div className="gallery-card-preview">
@@ -156,6 +161,11 @@ export const NotesList: React.FC<NotesListProps> = ({
       <div
         key={note.id}
         className={`note-card ${isActive ? 'active' : ''}`}
+        draggable={!isTrash}
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/vector-note-id', note.id);
+          e.dataTransfer.effectAllowed = 'move';
+        }}
         onClick={() => setActiveNoteId(note.id)}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -182,7 +192,7 @@ export const NotesList: React.FC<NotesListProps> = ({
 
             {note.tags && note.tags.length > 0 && (
               <div className="note-tags">
-                {note.tags.slice(0, 3).map((t) => (
+                {note.tags.slice(0, 2).map((t) => (
                   <span
                     key={t}
                     className="tag-pill"
@@ -487,7 +497,9 @@ export const NotesList: React.FC<NotesListProps> = ({
       {/* Clean Title Subheader */}
       <div className="notes-subheader">
         <span className="notes-subheader-title">{currentHeadingLabel}</span>
-        <span className="notes-subheader-count">{filteredNotes.length}</span>
+        <span className="notes-subheader-count">
+          {filteredNotes.length === 1 ? '1 note' : `${filteredNotes.length} notes`}
+        </span>
       </div>
 
       {sidebarSelection.type === 'tag' && (

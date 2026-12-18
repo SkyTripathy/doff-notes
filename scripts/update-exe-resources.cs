@@ -70,13 +70,13 @@ namespace ExeUpdater
 
             string csharpCode = @"
 using System.Reflection;
-[assembly: AssemblyTitle(""Doff Notes"")]
-[assembly: AssemblyProduct(""Doff Notes"")]
-[assembly: AssemblyDescription(""Doff Notes"")]
-[assembly: AssemblyCompany(""Doff Notes"")]
-[assembly: AssemblyCopyright(""Copyright (C) 2026 Doff Notes"")]
-[assembly: AssemblyFileVersion(""1.0.0.0"")]
-[assembly: AssemblyInformationalVersion(""1.0.0"")]
+[assembly: AssemblyTitle(""Vector Notes"")]
+[assembly: AssemblyProduct(""Vector Notes"")]
+[assembly: AssemblyDescription(""Vector Notes"")]
+[assembly: AssemblyCompany(""Vector Notes"")]
+[assembly: AssemblyCopyright(""Copyright (C) 2026 Vector Notes"")]
+[assembly: AssemblyFileVersion(""2.1.0.0"")]
+[assembly: AssemblyInformationalVersion(""2.1.0"")]
 class P { static void Main() {} }
 ";
             File.WriteAllText(dummyCs, csharpCode);
@@ -127,7 +127,7 @@ class P { static void Main() {} }
             // Step 3: Inject Version Info
             if (versionBytes != null)
             {
-                Console.WriteLine("Writing VersionInfo (ProductName=Doff Notes, FileDescription=Doff Notes)...");
+                Console.WriteLine("Writing VersionInfo (ProductName=Vector Notes, FileDescription=Vector Notes)...");
                 UpdateResource(hUpdate, RT_VERSION, (IntPtr)1, 0, versionBytes, (uint)versionBytes.Length);
                 UpdateResource(hUpdate, RT_VERSION, (IntPtr)1, 1033, versionBytes, (uint)versionBytes.Length);
             }

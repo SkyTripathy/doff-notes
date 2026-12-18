@@ -1,52 +1,86 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fffbeb"/>
-      <stop offset="100%" stop-color="#fef3c7"/>
-    </linearGradient>
-    <linearGradient id="headerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#f59e0b"/>
-      <stop offset="100%" stop-color="#d97706"/>
-    </linearGradient>
-    <linearGradient id="pencilBody" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fbbf24"/>
-      <stop offset="50%" stop-color="#d97706"/>
-      <stop offset="100%" stop-color="#b45309"/>
-    </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-opacity="0.18" flood-color="#78350f"/>
+    <!-- Soft outer shadow -->
+    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#1c1608" flood-opacity="0.22"/>
     </filter>
+    <!-- Stylus soft drop shadow -->
+    <filter id="penShadow" x="-30%" y="-30%" width="170%" height="170%">
+      <feDropShadow dx="6" dy="10" stdDeviation="10" flood-color="#2a1e08" flood-opacity="0.24"/>
+    </filter>
+    <!-- Warm Ivory Paper Base -->
+    <linearGradient id="paperGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fffdf8"/>
+      <stop offset="100%" stop-color="#f3eee2"/>
+    </linearGradient>
+    <!-- Rich Gold-Amber Header Cap -->
+    <linearGradient id="capGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f5c04f"/>
+      <stop offset="50%" stop-color="#dc9521"/>
+      <stop offset="100%" stop-color="#b87312"/>
+    </linearGradient>
+    <!-- Sleek Dark Graphite Stylus -->
+    <linearGradient id="stylusBody" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3a3a3d"/>
+      <stop offset="45%" stop-color="#242427"/>
+      <stop offset="100%" stop-color="#161618"/>
+    </linearGradient>
+    <!-- Brushed Gold Collar & Clip -->
+    <linearGradient id="goldAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde08d"/>
+      <stop offset="55%" stop-color="#d8972c"/>
+      <stop offset="100%" stop-color="#9c630c"/>
+    </linearGradient>
+    <!-- Clip path for cleanly rounding top header inside squircle -->
+    <clipPath id="squircleClip">
+      <rect x="36" y="32" width="440" height="440" rx="102"/>
+    </clipPath>
   </defs>
 
-  <!-- Squircle Note Pad Body with Shadow -->
-  <rect x="56" y="56" width="400" height="400" rx="90" fill="url(#bgGrad)" stroke="#fcd34d" stroke-width="4" filter="url(#shadow)"/>
+  <!-- Main Squircle Body -->
+  <g filter="url(#cardShadow)">
+    <rect x="36" y="32" width="440" height="440" rx="102" fill="url(#paperGrad)"/>
+  </g>
 
-  <!-- Top Yellow Binding Bar (Classic Apple Notes) -->
-  <path d="M 56 146 C 56 96, 96 56, 146 56 L 366 56 C 416 56, 456 96, 456 146 L 456 156 L 56 156 Z" fill="url(#headerGrad)"/>
+  <!-- Inner Clipped Layers -->
+  <g clip-path="url(#squircleClip)">
+    <!-- Top Amber Binding Cap -->
+    <rect x="36" y="32" width="440" height="122" fill="url(#capGrad)"/>
+    <!-- Specular Top Glass Edge -->
+    <rect x="36" y="32" width="440" height="5" fill="#ffffff" opacity="0.32"/>
+    <!-- Clean Seam Divider -->
+    <rect x="36" y="152" width="440" height="3" fill="#a16207" opacity="0.22"/>
+    <rect x="36" y="155" width="440" height="2" fill="#ffffff" opacity="0.65"/>
 
-  <!-- Perforated Tear Line Under Header -->
-  <line x1="66" y1="156" x2="446" y2="156" stroke="#b45309" stroke-width="2" stroke-dasharray="8 6" opacity="0.6"/>
+    <!-- Minimalist Notebook Lines -->
+    <line x1="82" y1="216" x2="430" y2="216" stroke="#e4dcc8" stroke-width="4" stroke-linecap="round"/>
+    <line x1="82" y1="276" x2="430" y2="276" stroke="#e4dcc8" stroke-width="4" stroke-linecap="round"/>
+    <line x1="82" y1="336" x2="430" y2="336" stroke="#e4dcc8" stroke-width="4" stroke-linecap="round"/>
+    <line x1="82" y1="396" x2="430" y2="396" stroke="#e4dcc8" stroke-width="4" stroke-linecap="round"/>
 
-  <!-- Ruled Notebook Lines -->
-  <line x1="90" y1="210" x2="422" y2="210" stroke="#fde68a" stroke-width="3" stroke-linecap="round"/>
-  <line x1="90" y1="264" x2="422" y2="264" stroke="#fde68a" stroke-width="3" stroke-linecap="round"/>
-  <line x1="90" y1="318" x2="422" y2="318" stroke="#fde68a" stroke-width="3" stroke-linecap="round"/>
-  <line x1="90" y1="372" x2="422" y2="372" stroke="#fde68a" stroke-width="3" stroke-linecap="round"/>
+    <!-- Subtle Editorial Text Accent Bars -->
+    <rect x="84" y="182" width="168" height="18" rx="9" fill="#3a3731" opacity="0.82"/>
+    <rect x="84" y="242" width="246" height="12" rx="6" fill="#8b8478" opacity="0.45"/>
+    <rect x="84" y="302" width="194" height="12" rx="6" fill="#8b8478" opacity="0.36"/>
+    <rect x="84" y="362" width="136" height="12" rx="6" fill="#8b8478" opacity="0.28"/>
+  </g>
 
-  <!-- Elegant "Doff" Monogram Emboss on Paper -->
-  <text x="100" y="300" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="96" font-weight="800" fill="#f59e0b" opacity="0.22" letter-spacing="4">DOFF</text>
+  <!-- Crisp Outer Hairline Border -->
+  <rect x="36" y="32" width="440" height="440" rx="102" fill="none" stroke="#c8922c" stroke-opacity="0.28" stroke-width="3"/>
 
-  <!-- Stylish Apple Pencil -->
-  <g transform="translate(230, 160) rotate(32)">
-    <!-- Pencil Body -->
-    <rect x="0" y="0" width="32" height="210" rx="6" fill="url(#pencilBody)"/>
-    <!-- Pencil Tip Wood -->
-    <polygon points="0,210 32,210 16,252" fill="#fed7aa"/>
-    <!-- Pencil Tip Graphite -->
-    <polygon points="11,238 21,238 16,252" fill="#1f2937"/>
-    <!-- Pencil Eraser Ferrule -->
-    <rect x="0" y="-18" width="32" height="18" fill="#9ca3af"/>
-    <!-- Pencil Eraser -->
-    <rect x="0" y="-32" width="32" height="14" rx="4" fill="#fb7185"/>
+  <!-- Precision Dark Graphite & Brushed Gold Stylus -->
+  <g transform="translate(362, 168) rotate(36)" filter="url(#penShadow)">
+    <!-- Barrel -->
+    <rect x="-19" y="0" width="38" height="196" rx="10" fill="url(#stylusBody)"/>
+    <!-- Subtle highlight stripe along barrel -->
+    <rect x="-10" y="10" width="5" height="176" rx="2.5" fill="#ffffff" opacity="0.14"/>
+    <!-- Top cap & gold ring -->
+    <rect x="-19" y="16" width="38" height="8" fill="url(#goldAccent)"/>
+    <!-- Gold Collar above nib -->
+    <rect x="-19" y="188" width="38" height="12" rx="2" fill="url(#goldAccent)"/>
+    <!-- Machined Aluminum Cone Tip -->
+    <polygon points="-19,200 19,200 5,244 -5,244" fill="#d6d3cb"/>
+    <!-- Graphite Nib Point -->
+    <polygon points="-5,244 5,244 0,258" fill="#18181b"/>
   </g>
 </svg>

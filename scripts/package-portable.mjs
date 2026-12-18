@@ -7,11 +7,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 const electronDistDir = path.join(rootDir, 'node_modules', 'electron', 'dist');
-const outDir = path.join(rootDir, 'release', 'Doff-Notes-win-x64');
+const outDir = path.join(rootDir, 'release', 'Vector-Notes-win-x64');
 const resourcesAppDir = path.join(outDir, 'resources', 'app');
-const targetExe = path.join(outDir, 'Doff Notes.exe');
+const targetExe = path.join(outDir, 'Vector Notes.exe');
 
-console.log('Packaging Doff Notes Windows app to:', outDir);
+console.log('Packaging Vector Notes Windows app to:', outDir);
 
 if (!fs.existsSync(outDir)) {
   fs.mkdirSync(outDir, { recursive: true });
@@ -46,9 +46,9 @@ if (fs.existsSync(path.join(rootDir, 'resources'))) {
 // App package.json
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf-8'));
 const appPkg = {
-  name: 'doff-notes',
-  version: rootPkg.version || '1.1.0',
-  productName: 'Doff Notes',
+  name: 'vector-notes',
+  version: rootPkg.version || '2.1.0',
+  productName: 'Vector Notes',
   main: 'dist-electron/main.cjs',
 };
 fs.writeFileSync(
@@ -57,11 +57,11 @@ fs.writeFileSync(
   'utf-8'
 );
 
-// Inject embedded icon and VersionInfo (ProductName=Doff Notes, FileDescription=Doff Notes)
+// Inject embedded icon and VersionInfo (ProductName=Vector Notes, FileDescription=Vector Notes)
 const updaterExe = path.join(rootDir, 'scripts', 'update-exe-resources.exe');
 const icoPath = path.join(rootDir, 'resources', 'icon.ico');
 if (fs.existsSync(updaterExe) && fs.existsSync(targetExe) && fs.existsSync(icoPath)) {
-  console.log('Injecting icon and Doff Notes version metadata into executable...');
+  console.log('Injecting icon and Vector Notes version metadata into executable...');
   try {
     execFileSync(updaterExe, [targetExe, icoPath], { stdio: 'inherit' });
   } catch (e) {
@@ -69,5 +69,5 @@ if (fs.existsSync(updaterExe) && fs.existsSync(targetExe) && fs.existsSync(icoPa
   }
 }
 
-console.log('✅ Doff Notes Windows package completed successfully!');
+console.log('✅ Vector Notes Windows package completed successfully!');
 console.log('Executable created at:', targetExe);

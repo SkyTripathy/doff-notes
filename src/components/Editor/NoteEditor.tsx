@@ -100,8 +100,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const isSettingContentRef = useRef(false);
   const loadedStateKeyRef = useRef<string | null>(null);
+  const loadedBaselineRef = useRef<{ noteId: string; html: string } | null>(null);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dirtyPayloadRef = useRef<{ noteId: string; html: string } | null>(null);
+  const editorInstanceRef = useRef<any>(null);
 
   const isNoteLocked = Boolean(activeNote?.isLocked && !unlockedNotes[activeNote.id]);
 
@@ -113,7 +115,20 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (dirtyPayloadRef.current) {
       const { noteId, html } = dirtyPayloadRef.current;
       dirtyPayloadRef.current = null;
+      if (loadedBaselineRef.current && loadedBaselineRef.current.noteId === noteId) {
+        loadedBaselineRef.current.html = html;
+      }
       updateNoteContent(noteId, html);
+      return;
+    }
+    const ed = editorInstanceRef.current;
+    const baseline = loadedBaselineRef.current;
+    if (ed && !ed.isDestroyed && baseline && !isSettingContentRef.current) {
+      const currentHtml = ed.getHTML();
+      if (currentHtml && currentHtml !== baseline.html) {
+        baseline.html = currentHtml;
+        updateNoteContent(baseline.noteId, currentHtml);
+      }
     }
   }, [updateNoteContent]);
 
@@ -288,7 +303,8 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     onUpdate: ({ editor: ed }) => {
       if (isSettingContentRef.current) return;
       const currentNote = activeNoteRef.current;
-      if (!currentNote) return;
+      const baseline = loadedBaselineRef.current;
+      if (!currentNote || !baseline || baseline.noteId !== currentNote.id) return;
 
       const html = ed.getHTML();
       dirtyPayloadRef.current = { noteId: currentNote.id, html };
@@ -298,11 +314,16 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         if (dirtyPayloadRef.current && dirtyPayloadRef.current.noteId === currentNote.id) {
           const payload = dirtyPayloadRef.current;
           dirtyPayloadRef.current = null;
+          if (loadedBaselineRef.current && loadedBaselineRef.current.noteId === payload.noteId) {
+            loadedBaselineRef.current.html = payload.html;
+          }
           updateNoteContent(payload.noteId, payload.html);
         }
-      }, 180);
+      }, 120);
     },
   });
+
+  editorInstanceRef.current = editor;
 
   useEffect(() => {
     if (!editor) return;
@@ -310,6 +331,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     if (!activeNote || isNoteLocked) {
       flushNow();
       loadedStateKeyRef.current = null;
+      loadedBaselineRef.current = null;
       return;
     }
 
@@ -322,6 +344,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       isSettingContentRef.current = true;
       try {
         editor.commands.setContent(targetContent || '<h1>New Note</h1><p></p>', false);
+        loadedBaselineRef.current = {
+          noteId: activeNote.id,
+          html: editor.getHTML(),
+        };
       } catch (err) {
         console.error('Error setting editor content:', err);
       } finally {

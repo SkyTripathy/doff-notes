@@ -12,7 +12,7 @@ import {
   CloudSyncSettings,
   ToastMessage,
 } from '../types/note';
-import { loadDatabase, saveDatabase, createManualSnapshot } from '../services/storage';
+import { loadDatabase, saveDatabase, createManualSnapshot, checkForAppUpdates } from '../services/storage';
 import { performCloudSync } from '../services/cloudSync';
 import {
   encryptData,
@@ -141,7 +141,24 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const flushEditorRef = useRef<(() => void) | null>(null);
   const dbSnapshotRef = useRef<NotesDatabase | null>(null);
+  const dbLoadedRef = useRef(false);
   const hasDirtyCloudChangesRef = useRef(false);
+
+  const persistSnapshotNow = useCallback((nextDb: NotesDatabase) => {
+    dbSnapshotRef.current = nextDb;
+    hasDirtyCloudChangesRef.current = true;
+    if (!dbLoadedRef.current) return Promise.resolve(false);
+    setSaveStatus('saving');
+    return saveDatabase(nextDb).then((ok) => {
+      if (ok) {
+        setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+      } else {
+        setSaveStatus('error');
+      }
+      return ok;
+    });
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -198,12 +215,8 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return n;
       });
 
-      setFolders(initialFolders);
-      setNotes(sanitizedNotes);
-      setDeletedFolderIds(db.deletedFolderIds || {});
-      setPermanentlyDeletedNoteIds(db.permanentlyDeletedNoteIds || {});
       const loadedSettings = db.settings || ({} as Partial<AppSettings>);
-      setSettings({
+      const normalizedSettings: AppSettings = {
         theme: loadedSettings.theme || 'system',
         sortBy: loadedSettings.sortBy || 'updatedAt',
         sortDirection: loadedSettings.sortDirection || 'desc',
@@ -220,7 +233,24 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           lastSyncStatus: loadedSettings.cloudSync?.lastSyncStatus || 'idle',
           lastSyncError: loadedSettings.cloudSync?.lastSyncError ?? null,
         },
-      });
+      };
+
+      const initialSnapshot: NotesDatabase = {
+        version: 2,
+        folders: initialFolders,
+        notes: sanitizedNotes,
+        settings: normalizedSettings,
+        deletedFolderIds: db.deletedFolderIds || {},
+        permanentlyDeletedNoteIds: db.permanentlyDeletedNoteIds || {},
+      };
+      dbSnapshotRef.current = initialSnapshot;
+      dbLoadedRef.current = true;
+
+      setFolders(initialFolders);
+      setNotes(sanitizedNotes);
+      setDeletedFolderIds(initialSnapshot.deletedFolderIds || {});
+      setPermanentlyDeletedNoteIds(initialSnapshot.permanentlyDeletedNoteIds || {});
+      setSettings(normalizedSettings);
 
       if (db.notes && db.notes.length > 0) {
         const firstActive = db.notes.find((n) => !n.isDeleted);
@@ -298,19 +328,52 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Flush pending editor changes before window closes / loses focus
   useEffect(() => {
-    const handleBeforeUnload = () => {
+    const flushAndSave = async () => {
       flushPendingEdits();
-      if (dbSnapshotRef.current) {
-        saveDatabase(dbSnapshotRef.current);
+      if (dbLoadedRef.current && dbSnapshotRef.current) {
+        await saveDatabase(dbSnapshotRef.current);
       }
     };
+
+    const handleBeforeUnload = () => {
+      void flushAndSave();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void flushAndSave();
+      }
+    };
+
+    const unsubMainFlush = window.electronAPI?.onFlushBeforeClose
+      ? window.electronAPI.onFlushBeforeClose(flushAndSave)
+      : () => {};
+
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('blur', flushPendingEdits);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      unsubMainFlush();
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('blur', flushPendingEdits);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [flushPendingEdits]);
+
+  // Subtle startup check for newer GitHub Releases
+  useEffect(() => {
+    if (!dbLoaded) return;
+    const timer = setTimeout(() => {
+      checkForAppUpdates().then((res) => {
+        if (res.hasUpdate) {
+          addToast({
+            type: 'info',
+            message: `Vector Notes v${res.latestVersion} is available! Open Settings → About to update.`,
+          });
+        }
+      });
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [dbLoaded, addToast]);
 
   const activeNote = useMemo(() => {
     return notes.find((n) => n.id === activeNoteId) || null;
@@ -485,11 +548,20 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: now,
       };
 
-      setNotes((prev) => [newNote, ...prev]);
+      if (dbSnapshotRef.current) {
+        const nextDb: NotesDatabase = {
+          ...dbSnapshotRef.current,
+          notes: [newNote, ...dbSnapshotRef.current.notes],
+        };
+        persistSnapshotNow(nextDb);
+        setNotes(nextDb.notes);
+      } else {
+        setNotes((prev) => [newNote, ...prev]);
+      }
       setActiveNoteIdState(newNote.id);
       return newNote;
     },
-    [folders, sidebarSelection, flushPendingEdits]
+    [folders, sidebarSelection, flushPendingEdits, persistSnapshotNow]
   );
 
   const duplicateNote = useCallback(
@@ -517,33 +589,44 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [notes, flushPendingEdits, addToast]
   );
 
-  const updateNoteContent = useCallback((noteId: string, contentHtml: string) => {
-    const meta = extractNoteMetadata(contentHtml);
-    const now = Date.now();
+  const updateNoteContent = useCallback(
+    (noteId: string, contentHtml: string) => {
+      const meta = extractNoteMetadata(contentHtml);
+      const now = Date.now();
 
-    setNotes((prev) =>
-      prev.map((n) => {
-        if (n.id !== noteId) return n;
-        const mergedTags = Array.from(new Set([...(n.tags || []), ...meta.tags]));
-        return {
-          ...n,
-          title: meta.title,
-          snippet: meta.snippet,
-          tags: mergedTags,
-          thumbnail: meta.thumbnail,
-          contentHtml: n.isLocked ? n.contentHtml : contentHtml,
-          updatedAt: now,
-        };
-      })
-    );
+      const applyToList = (list: Note[]) =>
+        list.map((n) => {
+          if (n.id !== noteId) return n;
+          const mergedTags = Array.from(new Set([...(n.tags || []), ...meta.tags]));
+          return {
+            ...n,
+            title: meta.title,
+            snippet: meta.snippet,
+            tags: mergedTags,
+            thumbnail: meta.thumbnail,
+            contentHtml: n.isLocked ? n.contentHtml : contentHtml,
+            updatedAt: now,
+          };
+        });
 
-    setUnlockedNotes((prev) => {
-      if (prev[noteId] !== undefined) {
-        return { ...prev, [noteId]: contentHtml };
+      if (dbSnapshotRef.current) {
+        const nextNotes = applyToList(dbSnapshotRef.current.notes);
+        const nextDb: NotesDatabase = { ...dbSnapshotRef.current, notes: nextNotes };
+        persistSnapshotNow(nextDb);
+        setNotes(nextNotes);
+      } else {
+        setNotes(applyToList);
       }
-      return prev;
-    });
-  }, []);
+
+      setUnlockedNotes((prev) => {
+        if (prev[noteId] !== undefined) {
+          return { ...prev, [noteId]: contentHtml };
+        }
+        return prev;
+      });
+    },
+    [persistSnapshotNow]
+  );
 
   const addTagToNote = useCallback((noteId: string, rawTag: string) => {
     const clean = rawTag.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
@@ -706,12 +789,23 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addToast({ type: 'info', message: 'Trash emptied (safety snapshot saved)' });
   }, [notes, sidebarSelection, addToast]);
 
-  const moveNoteToFolder = useCallback((noteId: string, folderId: string) => {
-    setNotes((prev) =>
-      prev.map((n) => (n.id === noteId ? { ...n, folderId, updatedAt: Date.now() } : n))
-    );
-    addToast({ type: 'success', message: 'Note moved to folder' });
-  }, [addToast]);
+  const moveNoteToFolder = useCallback(
+    (noteId: string, folderId: string) => {
+      flushPendingEdits();
+      const now = Date.now();
+      const applyMove = (list: Note[]) =>
+        list.map((n) => (n.id === noteId ? { ...n, folderId, isDeleted: false, deletedAt: null, updatedAt: now } : n));
+      if (dbSnapshotRef.current) {
+        const nextNotes = applyMove(dbSnapshotRef.current.notes);
+        persistSnapshotNow({ ...dbSnapshotRef.current, notes: nextNotes });
+        setNotes(nextNotes);
+      } else {
+        setNotes(applyMove);
+      }
+      addToast({ type: 'success', message: 'Note moved to folder' });
+    },
+    [flushPendingEdits, persistSnapshotNow, addToast]
+  );
 
   // Lock and security
   const lockNote = useCallback(
@@ -804,18 +898,27 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   // Folder & Subfolder operations
-  const createFolder = useCallback((name: string, parentId?: string | null): Folder => {
-    const newFolder: Folder = {
-      id: `folder-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      name: name.trim() || 'New Folder',
-      parentId: parentId || null,
-      isExpanded: true,
-      createdAt: Date.now(),
-      order: Date.now(),
-    };
-    setFolders((prev) => [...prev, newFolder]);
-    return newFolder;
-  }, []);
+  const createFolder = useCallback(
+    (name: string, parentId?: string | null): Folder => {
+      const newFolder: Folder = {
+        id: `folder-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        name: name.trim() || 'New Folder',
+        parentId: parentId || null,
+        isExpanded: true,
+        createdAt: Date.now(),
+        order: Date.now(),
+      };
+      if (dbSnapshotRef.current) {
+        const nextFolders = [...dbSnapshotRef.current.folders, newFolder];
+        persistSnapshotNow({ ...dbSnapshotRef.current, folders: nextFolders });
+        setFolders(nextFolders);
+      } else {
+        setFolders((prev) => [...prev, newFolder]);
+      }
+      return newFolder;
+    },
+    [persistSnapshotNow]
+  );
 
   const renameFolder = useCallback((folderId: string, newName: string) => {
     setFolders((prev) =>

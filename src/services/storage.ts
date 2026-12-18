@@ -1,4 +1,4 @@
-import { BackupSnapshotInfo, LinkMetadata, NotesDatabase } from '../types/note';
+import { BackupSnapshotInfo, LinkMetadata, NotesDatabase, UpdateCheckResult } from '../types/note';
 
 declare global {
   interface Window {
@@ -18,6 +18,10 @@ declare global {
       exportPdf: (htmlContent: string, title: string) => Promise<boolean>;
       saveFile: (content: string, defaultFilename: string, extensions: string[]) => Promise<boolean>;
       exportAllToFolder: (data: unknown) => Promise<boolean>;
+      checkForUpdates: () => Promise<UpdateCheckResult>;
+      downloadAndInstallUpdate: (downloadUrl: string) => Promise<boolean>;
+      onUpdateProgress: (cb: (percent: number) => void) => () => void;
+      onFlushBeforeClose: (cb: () => Promise<void>) => () => void;
       minimizeWindow: () => void;
       maximizeWindow: () => void;
       closeWindow: () => void;
@@ -25,7 +29,8 @@ declare global {
   }
 }
 
-const STORAGE_KEY = 'doff_notes_local_db_v2';
+const STORAGE_KEY = 'vector_notes_local_db_v2';
+const LEGACY_DOFF_KEY_V2 = 'doff_notes_local_db_v2';
 const LEGACY_STORAGE_KEY = 'doff_notes_local_db_v1';
 
 export function isElectron(): boolean {
@@ -44,10 +49,10 @@ const DEFAULT_DB: NotesDatabase = {
     {
       id: 'welcome-note',
       folderId: 'notes-default',
-      title: 'Welcome to Doff Notes',
+      title: 'Welcome to Vector Notes',
       snippet: 'Your fast, private, modern workspace for notes, diagrams, links, and cloud sync...',
       contentHtml: `
-        <h1>Welcome to Doff Notes</h1>
+        <h1>Welcome to Vector Notes</h1>
         <p>Your modern, reliable workspace crafted for daily writing — with automatic backups, instant undo, smart tags, resizable images, rich link previews, and optional cloud sync.</p>
         <h2>✨ Highlights</h2>
         <ul>
@@ -116,7 +121,10 @@ export async function loadDatabase(): Promise<NotesDatabase & { _recoveredFrom?:
   }
 
   try {
-    const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_DOFF_KEY_V2) ||
+      localStorage.getItem(LEGACY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
@@ -288,4 +296,23 @@ export async function exportMarkdownFile(markdown: string, title: string): Promi
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   return true;
+}
+
+export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
+  if (isElectron() && window.electronAPI?.checkForUpdates) {
+    return window.electronAPI.checkForUpdates();
+  }
+  return {
+    currentVersion: '2.1.0',
+    latestVersion: '2.1.0',
+    hasUpdate: false,
+    error: 'Auto-update check is available in desktop app mode.',
+  };
+}
+
+export async function installAppUpdate(downloadUrl: string): Promise<boolean> {
+  if (isElectron() && window.electronAPI?.downloadAndInstallUpdate) {
+    return window.electronAPI.downloadAndInstallUpdate(downloadUrl);
+  }
+  return false;
 }

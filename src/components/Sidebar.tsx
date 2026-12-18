@@ -13,7 +13,6 @@ import {
   ChevronRight,
   ChevronDown,
   CornerDownRight,
-  NotebookTabs,
   PanelLeftClose,
   Pin,
   Cloud,
@@ -24,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useNotes } from '../context/NotesContext';
 import { Folder, SidebarSelection } from '../types/note';
+import appIcon from '../../resources/icon.png';
 
 interface SidebarProps {
   onOpenSettings: (tab?: 'general' | 'cloud' | 'backups' | 'export' | 'about') => void;
@@ -41,6 +41,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     createFolder,
     renameFolder,
     toggleFolderExpanded,
+    moveNoteToFolder,
     tags,
     noteCounts,
     toggleSidebar,
@@ -61,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState('');
   const [contextFolderId, setContextFolderId] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -156,8 +158,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <React.Fragment key={folder.id}>
         <div
-          className={`sidebar-item ${isFolderActive ? 'active' : ''}`}
+          className={`sidebar-item ${isFolderActive ? 'active' : ''} ${dragOverTarget === folder.id ? 'drag-over' : ''}`}
           onClick={() => setSidebarSelection({ type: 'folder', folderId: folder.id })}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('text/vector-note-id')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverTarget !== folder.id) setDragOverTarget(folder.id);
+            }
+          }}
+          onDragLeave={() => {
+            if (dragOverTarget === folder.id) setDragOverTarget(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOverTarget(null);
+            const noteId = e.dataTransfer.getData('text/vector-note-id');
+            if (noteId) {
+              moveNoteToFolder(noteId, folder.id);
+            }
+          }}
           style={{
             paddingLeft: `${depth * 14 + 8}px`,
             position: 'relative',
@@ -185,7 +205,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
-            <span className="sidebar-item-badge">{count}</span>
+            {count > 0 && <span className="sidebar-item-badge">{count}</span>}
             <button
               type="button"
               className="icon-btn xs sidebar-more-btn"
@@ -287,10 +307,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="sidebar">
       <div className="sidebar-header titlebar-drag">
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }} className="no-drag">
-          <div className="brand-badge">
-            <NotebookTabs size={14} color="#ffffff" />
-          </div>
-          <span className="brand-name">Doff Notes</span>
+          <img
+            src={appIcon}
+            alt="Vector Notes"
+            style={{ width: '24px', height: '24px', borderRadius: '6px', objectFit: 'contain', display: 'block' }}
+          />
+          <span className="brand-name">Vector Notes</span>
         </div>
         <button
           type="button"
@@ -321,21 +343,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => setSidebarSelection({ type: 'pinned' })}
         >
           <div className="sidebar-item-left">
-            <Pin size={15} color={isSelected({ type: 'pinned' }) ? 'var(--accent)' : '#f59e0b'} />
+            <Pin size={15} color={isSelected({ type: 'pinned' }) ? 'var(--accent)' : '#d97706'} />
             <span>Pinned</span>
           </div>
-          <span className="sidebar-item-badge">{noteCounts.pinned}</span>
+          {noteCounts.pinned > 0 && <span className="sidebar-item-badge">{noteCounts.pinned}</span>}
         </div>
 
         <div
-          className={`sidebar-item ${isSelected({ type: 'quick-notes' }) ? 'active' : ''}`}
+          className={`sidebar-item ${isSelected({ type: 'quick-notes' }) ? 'active' : ''} ${dragOverTarget === 'quick-notes' ? 'drag-over' : ''}`}
           onClick={() => setSidebarSelection({ type: 'quick-notes' })}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('text/vector-note-id')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverTarget !== 'quick-notes') setDragOverTarget('quick-notes');
+            }
+          }}
+          onDragLeave={() => {
+            if (dragOverTarget === 'quick-notes') setDragOverTarget(null);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOverTarget(null);
+            const noteId = e.dataTransfer.getData('text/vector-note-id');
+            if (noteId) {
+              moveNoteToFolder(noteId, 'quick-notes');
+            }
+          }}
         >
           <div className="sidebar-item-left">
-            <Zap size={15} color={isSelected({ type: 'quick-notes' }) ? 'var(--accent)' : '#8b5cf6'} />
+            <Zap size={15} color="var(--accent)" />
             <span>Quick Notes</span>
           </div>
-          <span className="sidebar-item-badge">{noteCounts.quickNotes}</span>
+          {noteCounts.quickNotes > 0 && <span className="sidebar-item-badge">{noteCounts.quickNotes}</span>}
         </div>
 
         <div
@@ -384,25 +424,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="sidebar-title" style={{ marginTop: '14px' }}>Tags</div>
         {tags.length > 0 ? (
-          tags.map(({ tag, count }) => {
-            const active = isSelected({ type: 'tag', tag });
-            return (
-              <div
-                key={tag}
-                className={`sidebar-item ${active ? 'active' : ''}`}
-                onClick={() => setSidebarSelection({ type: 'tag', tag })}
-              >
-                <div className="sidebar-item-left">
-                  <Hash size={14} color="var(--accent)" />
+          <div className="sidebar-tags-cloud">
+            {tags.map(({ tag, count }) => {
+              const active = isSelected({ type: 'tag', tag });
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  className={`sidebar-tag-chip ${active ? 'active' : ''}`}
+                  onClick={() => setSidebarSelection({ type: 'tag', tag })}
+                  title={`${count} ${count === 1 ? 'note' : 'notes'}`}
+                >
+                  <Hash size={11} />
                   <span>{tag}</span>
-                </div>
-                <span className="sidebar-item-badge">{count}</span>
-              </div>
-            );
-          })
+                  <span className="sidebar-tag-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
         ) : (
           <div className="sidebar-helper-tip">
-            Use <code>#tag</code> or click <strong>+ Tag</strong> in any note.
+            Type <code>#tag</code> or use <strong>+ Tag</strong> in any note.
           </div>
         )}
 
@@ -415,7 +457,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Trash2 size={15} color="#ef4444" />
               <span>Recently Deleted</span>
             </div>
-            <span className="sidebar-item-badge">{noteCounts.trash}</span>
+            {noteCounts.trash > 0 && <span className="sidebar-item-badge">{noteCounts.trash}</span>}
           </div>
         </div>
       </div>

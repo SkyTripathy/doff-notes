@@ -20,10 +20,11 @@ import {
   HardDrive,
   ExternalLink,
   Info,
-  NotebookTabs,
+  ArrowUpCircle,
 } from 'lucide-react';
+import appIcon from '../../../resources/icon.png';
 import { useNotes } from '../../context/NotesContext';
-import { BackupSnapshotInfo, CloudProvider, ThemeMode } from '../../types/note';
+import { BackupSnapshotInfo, CloudProvider, ThemeMode, UpdateCheckResult } from '../../types/note';
 import {
   exportMarkdownFile,
   saveDatabase,
@@ -31,6 +32,8 @@ import {
   listBackups,
   restoreBackup,
   openExternalUrl,
+  checkForAppUpdates,
+  installAppUpdate,
 } from '../../services/storage';
 import { pickCloudSyncFolder } from '../../services/cloudSync';
 
@@ -66,6 +69,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const cloud = settings.cloudSync || { provider: 'none', autoSync: true };
   const [githubTokenInput, setGithubTokenInput] = useState(cloud.githubToken || '');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [downloadPercent, setDownloadPercent] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsub = window.electronAPI?.onUpdateProgress?.((pct) => {
+      setDownloadPercent(pct);
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [isOpen]);
+
+  const handleCheckForUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForAppUpdates();
+      setUpdateInfo(res);
+      if (res.error) {
+        addToast({ type: 'error', message: `Update check failed: ${res.error}` });
+      } else if (res.hasUpdate) {
+        addToast({ type: 'info', message: `Update v${res.latestVersion} is ready to install!` });
+      } else {
+        addToast({ type: 'success', message: `You are running the latest version (v${res.currentVersion}).` });
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async () => {
+    if (!updateInfo?.downloadUrl) {
+      if (updateInfo?.releaseUrl) openExternalUrl(updateInfo.releaseUrl);
+      return;
+    }
+    setDownloadingUpdate(true);
+    setDownloadPercent(0);
+    const ok = await installAppUpdate(updateInfo.downloadUrl);
+    if (!ok) {
+      setDownloadingUpdate(false);
+      addToast({ type: 'error', message: 'Could not download or launch installer.' });
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -109,7 +157,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
     const ok = await exportMarkdownFile(
       JSON.stringify(backupData, null, 2),
-      `doff-notes-backup-${new Date().toISOString().slice(0, 10)}.json`
+      `vector-notes-backup-${new Date().toISOString().slice(0, 10)}.json`
     );
     if (ok) addToast({ type: 'success', message: 'JSON backup exported' });
   };
@@ -302,7 +350,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <span>Local-First Safety Guarantee</span>
                 </div>
                 <p style={{ marginTop: '6px' }}>
-                  Your notes are saved atomically on this PC in <code>%APPDATA%\Doff Notes</code> with automatic snapshot backups every 5 minutes during edits. Locked notes are encrypted client-side with AES-256-GCM.
+                  Your notes are saved atomically on this PC in <code>%APPDATA%\Vector Notes</code> with automatic snapshot backups every 5 minutes during edits. Locked notes are encrypted client-side with AES-256-GCM.
                 </p>
               </div>
             </>
@@ -357,7 +405,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {cloud.provider === 'folder' && (
                 <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                    Pick a folder inside <strong>OneDrive</strong>, <strong>Google Drive</strong>, or <strong>Dropbox</strong>. Doff Notes merges changes safely between devices (including images!).
+                    Pick a folder inside <strong>OneDrive</strong>, <strong>Google Drive</strong>, or <strong>Dropbox</strong>. Vector Notes merges changes safely between devices (including images!).
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div className="cloud-path-box">
@@ -384,7 +432,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       type="button"
                       className="apple-btn-secondary"
                       style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '5px 10px', fontSize: '11.5px', flexShrink: 0 }}
-                      onClick={() => openExternalUrl('https://github.com/settings/tokens/new?scopes=gist&description=Doff+Notes+Cloud+Sync')}
+                      onClick={() => openExternalUrl('https://github.com/settings/tokens/new?scopes=gist&description=Vector+Notes+Cloud+Sync')}
                     >
                       <span>Open GitHub</span>
                       <ExternalLink size={12} />
@@ -583,38 +631,114 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   border: '1px solid var(--border-color)',
                 }}
               >
-                <div
-                  style={{
-                    width: '48px',
-                    height: '48px',
-                    borderRadius: '12px',
-                    background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)',
-                    flexShrink: 0,
-                  }}
-                >
-                  <NotebookTabs size={24} color="#ffffff" />
-                </div>
+                <img
+                  src={appIcon}
+                  alt="Vector Notes"
+                  style={{ width: '50px', height: '50px', borderRadius: '12px', objectFit: 'contain', flexShrink: 0 }}
+                />
                 <div>
                   <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                    Doff Notes <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)', marginLeft: '6px' }}>v2.0.0</span>
+                    Vector Notes <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)', marginLeft: '6px' }}>v2.1.0</span>
                   </div>
                   <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.45 }}>
-                    A modern, local-first Apple Notes alternative crafted for Windows — fast, reliable, encrypted, and cloud-ready.
+                    A calm, local-first Apple Notes alternative crafted for Windows — fast, reliable, encrypted, and cloud-ready.
                   </div>
                 </div>
+              </div>
+
+              {/* Built-in GitHub Release Updater */}
+              <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <ArrowUpCircle size={15} color="var(--accent)" />
+                      <span>Software Updates</span>
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '2px' }}>
+                      {updateInfo
+                        ? updateInfo.error
+                          ? `Could not check GitHub: ${updateInfo.error}`
+                          : updateInfo.hasUpdate
+                          ? `New version v${updateInfo.latestVersion} available (current v${updateInfo.currentVersion})`
+                          : `Up to date — v${updateInfo.currentVersion} is the latest release`
+                        : 'Check GitHub Releases for newer builds.'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="apple-btn-secondary"
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', flexShrink: 0 }}
+                    onClick={handleCheckForUpdates}
+                    disabled={checkingUpdate || downloadingUpdate}
+                  >
+                    <RefreshCw size={13} className={checkingUpdate ? 'spin' : ''} />
+                    <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+                  </button>
+                </div>
+
+                {updateInfo?.hasUpdate && (
+                  <div
+                    style={{
+                      marginTop: '4px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      backgroundColor: 'var(--accent-light)',
+                      border: '1px solid var(--border-color)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ fontSize: '12.5px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                      {updateInfo.releaseName || `Vector Notes v${updateInfo.latestVersion}`}
+                    </div>
+                    {updateInfo.releaseNotes && (
+                      <div
+                        style={{
+                          fontSize: '11.5px',
+                          color: 'var(--text-secondary)',
+                          maxHeight: '80px',
+                          overflowY: 'auto',
+                          whiteSpace: 'pre-wrap',
+                          lineHeight: 1.45,
+                        }}
+                      >
+                        {updateInfo.releaseNotes}
+                      </div>
+                    )}
+                    {downloadingUpdate ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
+                          Downloading installer... {downloadPercent}%
+                        </div>
+                        <div style={{ width: '100%', height: '6px', borderRadius: '99px', background: 'var(--border-color)', overflow: 'hidden' }}>
+                          <div style={{ width: `${downloadPercent}%`, height: '100%', background: 'var(--accent)', transition: 'width 0.15s' }} />
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          className="apple-btn"
+                          style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}
+                          onClick={handleDownloadAndInstallUpdate}
+                        >
+                          <Download size={13} />
+                          <span>{updateInfo.downloadUrl ? 'Download & Install Update' : 'Open Release Page'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="settings-panel" style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12.5px', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                 <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>Core Highlights</div>
                 <ul style={{ paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <li><strong>Zero-Data-Loss Engine:</strong> Atomic local writes + automatic rolling recovery snapshots.</li>
-                  <li><strong>Modern SaaS Workspace:</strong> Instant Light &amp; Dark themes, Slash <code>/</code> menu, BubbleMenu &amp; <code>Ctrl+K</code> Command Palette.</li>
-                  <li><strong>Flexible Cloud Sync:</strong> Sync automatically via OneDrive/Google Drive folder or Secret GitHub Gists.</li>
-                  <li><strong>True Privacy:</strong> AES-256-GCM encryption for locked notes; zero telemetry or ads.</li>
+                  <li><strong>Zero-Data-Loss Engine:</strong> Synchronous close-flush + atomic disk writes &amp; 30 recovery snapshots.</li>
+                  <li><strong>Calm Editorial Workspace:</strong> Eye-friendly Warm Paper &amp; Soft Graphite themes with bundled Inter typography.</li>
+                  <li><strong>Effortless Organization:</strong> Drag notes onto folders, nested subfolders, inline <code>#tag</code> cloud &amp; <code>Ctrl+K</code> palette.</li>
+                  <li><strong>Flexible Cloud Sync &amp; Privacy:</strong> Sync via Cloud Folder or Secret GitHub Gist; AES-256-GCM note locking.</li>
                 </ul>
               </div>
 
@@ -623,7 +747,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="apple-btn-secondary"
                   style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
-                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/doff-notes')}
+                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/vector-notes')}
                 >
                   <Github size={14} />
                   <span>GitHub Repository</span>
@@ -633,10 +757,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   type="button"
                   className="apple-btn-secondary"
                   style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', fontSize: '12px' }}
-                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/doff-notes/releases')}
+                  onClick={() => openExternalUrl('https://github.com/SkyTripathy/vector-notes/releases')}
                 >
                   <Download size={14} />
-                  <span>Check Releases</span>
+                  <span>Release History</span>
                   <ExternalLink size={11} />
                 </button>
               </div>
@@ -647,10 +771,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-footer" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
             <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-              Doff Notes
+              Vector Notes
             </span>
             <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              v2.0.0 • Reliable Local + Cloud
+              v2.1.0 • Reliable Local + Cloud
             </span>
           </div>
           <button type="button" className="apple-btn" onClick={onClose}>

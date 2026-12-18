@@ -1,8 +1,9 @@
 import { CloudSyncSettings, Folder, Note, NotesDatabase } from '../types/note';
 import { isElectron } from './storage';
 
-const GIST_FILENAME = 'doff-notes-cloud-sync.json';
-const GIST_DESCRIPTION = 'Doff Notes - Private Encrypted & Local Notes Cloud Backup';
+const GIST_FILENAME = 'vector-notes-cloud-sync.json';
+const LEGACY_GIST_FILENAME = 'doff-notes-cloud-sync.json';
+const GIST_DESCRIPTION = 'Vector Notes - Private Encrypted & Local Notes Cloud Backup';
 
 /**
  * Conflict-free 2-way merge between local and remote databases.
@@ -124,7 +125,7 @@ async function syncViaCloudFolder(
   return { mergedDb: merged };
 }
 
-async function findExistingDoffGist(token: string): Promise<string | null> {
+async function findExistingVectorGist(token: string): Promise<string | null> {
   const res = await fetch('https://api.github.com/gists?per_page=30', {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -135,7 +136,9 @@ async function findExistingDoffGist(token: string): Promise<string | null> {
     throw new Error(`GitHub auth error (${res.status}). Check your token permissions.`);
   }
   const gists = (await res.json()) as Array<{ id: string; files: Record<string, unknown> }>;
-  const found = gists.find((g) => g.files && GIST_FILENAME in g.files);
+  const found = gists.find(
+    (g) => g.files && (GIST_FILENAME in g.files || LEGACY_GIST_FILENAME in g.files)
+  );
   return found ? found.id : null;
 }
 
@@ -158,7 +161,7 @@ async function syncViaGitHubGist(
   let remoteDb: NotesDatabase | null = null;
 
   if (!gistId) {
-    gistId = await findExistingDoffGist(token);
+    gistId = await findExistingVectorGist(token);
   }
 
   if (gistId) {
@@ -167,7 +170,7 @@ async function syncViaGitHubGist(
       const gistData = (await getRes.json()) as {
         files: Record<string, { content?: string; raw_url?: string; truncated?: boolean }>;
       };
-      const fileEntry = gistData.files?.[GIST_FILENAME];
+      const fileEntry = gistData.files?.[GIST_FILENAME] || gistData.files?.[LEGACY_GIST_FILENAME];
       if (fileEntry) {
         let rawContent = fileEntry.content || '';
         if (fileEntry.truncated && fileEntry.raw_url) {

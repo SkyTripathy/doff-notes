@@ -98,3 +98,15 @@ export interface ToastMessage {
   actionLabel?: string;
   onAction?: () => void;
 }
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName?: string;
+  releaseNotes?: string;
+  downloadUrl?: string | null;
+  releaseUrl?: string;
+  error?: string;
+}
+

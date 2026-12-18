@@ -1,11 +1,11 @@
 @echo off
-title Doff Notes
+title Vector Notes
 cd /d "%~dp0"
-if exist "release\Doff-Notes-win-x64\Doff Notes.exe" (
-    start "" "release\Doff-Notes-win-x64\Doff Notes.exe"
+if exist "release\Vector-Notes-win-x64\Vector Notes.exe" (
+    start "" "release\Vector-Notes-win-x64\Vector Notes.exe"
 ) else (
-    echo Building Doff Notes application...
+    echo Building Vector Notes application...
     call npm.cmd run package:portable
-    start "" "release\Doff-Notes-win-x64\Doff Notes.exe"
+    start "" "release\Vector-Notes-win-x64\Vector Notes.exe"
 )
 exit

@@ -6,14 +6,14 @@ import { execFileSync } from 'node:child_process';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const releaseDir = path.join(rootDir, 'release');
-const winAppDir = path.join(releaseDir, 'Doff-Notes-win-x64');
+const winAppDir = path.join(releaseDir, 'Vector-Notes-win-x64');
 const zipFile = path.join(releaseDir, 'app.zip');
-const setupExe = path.join(releaseDir, 'Doff-Notes-Setup.exe');
+const setupExe = path.join(releaseDir, 'Vector-Notes-Setup.exe');
 const iconFile = path.join(rootDir, 'resources', 'icon.ico');
 const csFile = path.join(rootDir, 'scripts', 'build-installer.cs');
 const cscCompiler = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
 
-console.log('1. Compressing Doff Notes app folder into app.zip...');
+console.log('1. Compressing Vector Notes app folder into app.zip...');
 if (fs.existsSync(zipFile)) {
   fs.unlinkSync(zipFile);
 }
@@ -22,7 +22,7 @@ if (fs.existsSync(zipFile)) {
 const zipScript = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${winAppDir}', '${zipFile}', [System.IO.Compression.CompressionLevel]::Fastest, $false)`;
 execFileSync('powershell.exe', ['-NoProfile', '-Command', zipScript], { stdio: 'inherit' });
 
-console.log('2. Compiling self-contained single-file installer (Doff-Notes-Setup.exe)...');
+console.log('2. Compiling self-contained single-file installer (Vector-Notes-Setup.exe)...');
 const cscArgs = [
   '/target:winexe',
   `/win32icon:${iconFile}`,
