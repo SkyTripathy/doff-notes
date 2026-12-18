@@ -99,8 +99,20 @@ export function extractNoteMetadata(html: string): {
     });
   }
 
-  const title = textLines[0] || 'New Note';
-  const snippet = textLines.length > 1 ? textLines.slice(1).join(' ') : 'No additional text';
+  // Fallback snippet/title from embedded link cards if present
+  const linkCards = doc.querySelectorAll('[data-link-card]');
+  const cardTexts: string[] = [];
+  linkCards.forEach((el) => {
+    const cardTitle = (el.getAttribute('data-title') || '').trim();
+    const cardUrl = (el.getAttribute('data-url') || '').trim();
+    if (cardTitle) cardTexts.push(cardTitle);
+    else if (cardUrl) cardTexts.push(cardUrl);
+  });
+
+  const title = textLines[0] || cardTexts[0] || 'New Note';
+  const bodyLines = textLines.length > 1 ? textLines.slice(1) : [];
+  const snippetSource = [...bodyLines, ...(textLines.length >= 1 ? cardTexts : cardTexts.slice(1))];
+  const snippet = snippetSource.length > 0 ? snippetSource.join(' ') : 'No additional text';
 
   // Extract tags: #tagname (ignoring # on its own)
   const fullText = doc.body.textContent || '';

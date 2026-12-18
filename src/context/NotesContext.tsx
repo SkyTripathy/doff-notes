@@ -13,7 +13,7 @@ import {
   ToastMessage,
 } from '../types/note';
 import { loadDatabase, saveDatabase, createManualSnapshot, checkForAppUpdates } from '../services/storage';
-import { performCloudSync } from '../services/cloudSync';
+import { mergeDatabases, performCloudSync } from '../services/cloudSync';
 import {
   encryptData,
   decryptData,
@@ -141,12 +141,16 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const flushEditorRef = useRef<(() => void) | null>(null);
   const dbSnapshotRef = useRef<NotesDatabase | null>(null);
+  const lastCommittedDbRef = useRef<NotesDatabase | null>(null);
   const dbLoadedRef = useRef(false);
   const hasDirtyCloudChangesRef = useRef(false);
 
-  const persistSnapshotNow = useCallback((nextDb: NotesDatabase) => {
+  const persistSnapshotNow = useCallback((nextDb: NotesDatabase, markCloudDirty = true) => {
     dbSnapshotRef.current = nextDb;
-    hasDirtyCloudChangesRef.current = true;
+    lastCommittedDbRef.current = nextDb;
+    if (markCloudDirty) {
+      hasDirtyCloudChangesRef.current = true;
+    }
     if (!dbLoadedRef.current) return Promise.resolve(false);
     setSaveStatus('saving');
     return saveDatabase(nextDb).then((ok) => {
@@ -159,6 +163,26 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return ok;
     });
   }, []);
+
+  const commitDbUpdate = useCallback(
+    (mutator: (prev: NotesDatabase) => NotesDatabase, markCloudDirty = true) => {
+      const base = dbSnapshotRef.current;
+      if (!base) return null;
+      const next = mutator(base);
+      persistSnapshotNow(next, markCloudDirty);
+      if (next.folders !== base.folders) setFolders(next.folders);
+      if (next.notes !== base.notes) setNotes(next.notes);
+      if (next.settings !== base.settings) setSettings(next.settings);
+      if (next.deletedFolderIds !== base.deletedFolderIds) {
+        setDeletedFolderIds(next.deletedFolderIds || {});
+      }
+      if (next.permanentlyDeletedNoteIds !== base.permanentlyDeletedNoteIds) {
+        setPermanentlyDeletedNoteIds(next.permanentlyDeletedNoteIds || {});
+      }
+      return next;
+    },
+    [persistSnapshotNow]
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -244,6 +268,7 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         permanentlyDeletedNoteIds: db.permanentlyDeletedNoteIds || {},
       };
       dbSnapshotRef.current = initialSnapshot;
+      lastCommittedDbRef.current = initialSnapshot;
       dbLoadedRef.current = true;
 
       setFolders(initialFolders);
@@ -291,6 +316,9 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [settings.theme]);
 
   const getCurrentDatabase = useCallback((): NotesDatabase => {
+    if (dbSnapshotRef.current) {
+      return dbSnapshotRef.current;
+    }
     return {
       version: 2,
       folders,
@@ -301,9 +329,20 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [folders, notes, settings, deletedFolderIds, permanentlyDeletedNoteIds]);
 
-  // Persist atomically whenever DB changes
+  // Persist atomically whenever React DB state changes outside commitDbUpdate
   useEffect(() => {
     if (!dbLoaded) return;
+    const committed = lastCommittedDbRef.current;
+    if (
+      committed &&
+      committed.folders === folders &&
+      committed.notes === notes &&
+      committed.settings === settings &&
+      committed.deletedFolderIds === deletedFolderIds &&
+      committed.permanentlyDeletedNoteIds === permanentlyDeletedNoteIds
+    ) {
+      return;
+    }
     const currentDb: NotesDatabase = {
       version: 2,
       folders,
@@ -312,19 +351,8 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       deletedFolderIds,
       permanentlyDeletedNoteIds,
     };
-    dbSnapshotRef.current = currentDb;
-    hasDirtyCloudChangesRef.current = true;
-
-    setSaveStatus('saving');
-    saveDatabase(currentDb).then((ok) => {
-      if (ok) {
-        setSaveStatus('saved');
-        setLastSavedAt(Date.now());
-      } else {
-        setSaveStatus('error');
-      }
-    });
-  }, [folders, notes, settings, deletedFolderIds, permanentlyDeletedNoteIds, dbLoaded]);
+    persistSnapshotNow(currentDb, true);
+  }, [folders, notes, settings, deletedFolderIds, permanentlyDeletedNoteIds, dbLoaded, persistSnapshotNow]);
 
   // Flush pending editor changes before window closes / loses focus
   useEffect(() => {
@@ -548,26 +576,20 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: now,
       };
 
-      if (dbSnapshotRef.current) {
-        const nextDb: NotesDatabase = {
-          ...dbSnapshotRef.current,
-          notes: [newNote, ...dbSnapshotRef.current.notes],
-        };
-        persistSnapshotNow(nextDb);
-        setNotes(nextDb.notes);
-      } else {
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: [newNote, ...prev.notes] }))) {
         setNotes((prev) => [newNote, ...prev]);
       }
       setActiveNoteIdState(newNote.id);
       return newNote;
     },
-    [folders, sidebarSelection, flushPendingEdits, persistSnapshotNow]
+    [folders, sidebarSelection, flushPendingEdits, commitDbUpdate]
   );
 
   const duplicateNote = useCallback(
     (noteId: string): Note | null => {
       flushPendingEdits();
-      const source = notes.find((n) => n.id === noteId);
+      const sourceList = dbSnapshotRef.current?.notes || notes;
+      const source = sourceList.find((n) => n.id === noteId);
       if (!source || source.isLocked) return null;
 
       const now = Date.now();
@@ -581,12 +603,14 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: now,
         updatedAt: now,
       };
-      setNotes((prev) => [copy, ...prev]);
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: [copy, ...prev.notes] }))) {
+        setNotes((prev) => [copy, ...prev]);
+      }
       setActiveNoteIdState(copy.id);
       addToast({ type: 'success', message: 'Note duplicated' });
       return copy;
     },
-    [notes, flushPendingEdits, addToast]
+    [notes, flushPendingEdits, commitDbUpdate, addToast]
   );
 
   const updateNoteContent = useCallback(
@@ -609,12 +633,7 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         });
 
-      if (dbSnapshotRef.current) {
-        const nextNotes = applyToList(dbSnapshotRef.current.notes);
-        const nextDb: NotesDatabase = { ...dbSnapshotRef.current, notes: nextNotes };
-        persistSnapshotNow(nextDb);
-        setNotes(nextNotes);
-      } else {
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyToList(prev.notes) }))) {
         setNotes(applyToList);
       }
 
@@ -625,40 +644,52 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return prev;
       });
     },
-    [persistSnapshotNow]
+    [commitDbUpdate]
   );
 
-  const addTagToNote = useCallback((noteId: string, rawTag: string) => {
-    const clean = rawTag.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
-    if (!clean) return;
+  const addTagToNote = useCallback(
+    (noteId: string, rawTag: string) => {
+      const clean = rawTag.trim().toLowerCase().replace(/^#+/, '').replace(/\s+/g, '-');
+      if (!clean) return;
 
-    setNotes((prev) =>
-      prev.map((n) => {
-        if (n.id !== noteId) return n;
-        const currentTags = n.tags || [];
-        if (currentTags.includes(clean)) return n;
-        return {
-          ...n,
-          tags: [...currentTags, clean],
-          updatedAt: Date.now(),
-        };
-      })
-    );
-  }, []);
+      const applyTag = (list: Note[]) =>
+        list.map((n) => {
+          if (n.id !== noteId) return n;
+          const currentTags = n.tags || [];
+          if (currentTags.includes(clean)) return n;
+          return {
+            ...n,
+            tags: [...currentTags, clean],
+            updatedAt: Date.now(),
+          };
+        });
 
-  const removeTagFromNote = useCallback((noteId: string, rawTag: string) => {
-    const clean = rawTag.trim().toLowerCase().replace(/^#+/, '');
-    setNotes((prev) =>
-      prev.map((n) => {
-        if (n.id !== noteId) return n;
-        return {
-          ...n,
-          tags: (n.tags || []).filter((t) => t.toLowerCase() !== clean),
-          updatedAt: Date.now(),
-        };
-      })
-    );
-  }, []);
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyTag(prev.notes) }))) {
+        setNotes(applyTag);
+      }
+    },
+    [commitDbUpdate]
+  );
+
+  const removeTagFromNote = useCallback(
+    (noteId: string, rawTag: string) => {
+      const clean = rawTag.trim().toLowerCase().replace(/^#+/, '');
+      const applyRemove = (list: Note[]) =>
+        list.map((n) => {
+          if (n.id !== noteId) return n;
+          return {
+            ...n,
+            tags: (n.tags || []).filter((t) => t.toLowerCase() !== clean),
+            updatedAt: Date.now(),
+          };
+        });
+
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyRemove(prev.notes) }))) {
+        setNotes(applyRemove);
+      }
+    },
+    [commitDbUpdate]
+  );
 
   const toggleSidebar = useCallback(() => {
     setIsSidebarOpen((prev) => !prev);
@@ -672,18 +703,24 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setIsFocusMode((prev) => !prev);
   }, []);
 
-  const togglePin = useCallback((noteId: string) => {
-    setNotes((prev) =>
-      prev.map((n) => (n.id === noteId ? { ...n, isPinned: !n.isPinned, updatedAt: Date.now() } : n))
-    );
-  }, []);
+  const togglePin = useCallback(
+    (noteId: string) => {
+      const applyPin = (list: Note[]) =>
+        list.map((n) => (n.id === noteId ? { ...n, isPinned: !n.isPinned, updatedAt: Date.now() } : n));
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyPin(prev.notes) }))) {
+        setNotes(applyPin);
+      }
+    },
+    [commitDbUpdate]
+  );
 
   const restoreNote = useCallback(
     (noteId: string) => {
-      const validFolderIds = new Set(folders.map((f) => f.id));
-      const fallbackFolderId = folders[0]?.id || 'notes-default';
-      setNotes((prev) =>
-        prev.map((n) => {
+      const currentFolders = dbSnapshotRef.current?.folders || folders;
+      const validFolderIds = new Set(currentFolders.map((f) => f.id));
+      const fallbackFolderId = currentFolders[0]?.id || 'notes-default';
+      const applyRestore = (list: Note[]) =>
+        list.map((n) => {
           if (n.id !== noteId) return n;
           const safeFolderId =
             n.folderId === 'quick-notes' || validFolderIds.has(n.folderId)
@@ -696,21 +733,24 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             deletedAt: null,
             updatedAt: Date.now(),
           };
-        })
-      );
+        });
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyRestore(prev.notes) }))) {
+        setNotes(applyRestore);
+      }
       if (sidebarSelection.type === 'trash') {
         setSidebarSelection({ type: 'all' });
       }
       setActiveNoteIdState(noteId);
       addToast({ type: 'success', message: 'Note restored' });
     },
-    [folders, sidebarSelection.type, addToast]
+    [folders, sidebarSelection.type, commitDbUpdate, addToast]
   );
 
   const deleteNote = useCallback(
     (noteId: string) => {
       flushPendingEdits();
-      const target = notes.find((n) => n.id === noteId);
+      const sourceList = dbSnapshotRef.current?.notes || notes;
+      const target = sourceList.find((n) => n.id === noteId);
       if (!target) return;
 
       const now = Date.now();
@@ -721,8 +761,16 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (dbSnapshotRef.current) {
           createManualSnapshot(dbSnapshotRef.current);
         }
-        setNotes((prev) => prev.filter((n) => n.id !== noteId));
-        setPermanentlyDeletedNoteIds((old) => ({ ...old, [noteId]: now }));
+        if (
+          !commitDbUpdate((prev) => ({
+            ...prev,
+            notes: prev.notes.filter((n) => n.id !== noteId),
+            permanentlyDeletedNoteIds: { ...(prev.permanentlyDeletedNoteIds || {}), [noteId]: now },
+          }))
+        ) {
+          setNotes((prev) => prev.filter((n) => n.id !== noteId));
+          setPermanentlyDeletedNoteIds((old) => ({ ...old, [noteId]: now }));
+        }
         if (activeNoteId === noteId) {
           setActiveNoteIdState(nextActiveId);
         }
@@ -730,11 +778,11 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      setNotes((prev) =>
-        prev.map((n) =>
-          n.id === noteId ? { ...n, isDeleted: true, deletedAt: now, updatedAt: now } : n
-        )
-      );
+      const applySoftDelete = (list: Note[]) =>
+        list.map((n) => (n.id === noteId ? { ...n, isDeleted: true, deletedAt: now, updatedAt: now } : n));
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applySoftDelete(prev.notes) }))) {
+        setNotes(applySoftDelete);
+      }
 
       if (activeNoteId === noteId) {
         setActiveNoteIdState(nextActiveId);
@@ -745,16 +793,18 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         message: 'Moved to Recently Deleted',
         actionLabel: 'Undo',
         onAction: () => {
-          setNotes((prev) =>
-            prev.map((n) =>
+          const applyUndo = (list: Note[]) =>
+            list.map((n) =>
               n.id === noteId ? { ...n, isDeleted: false, deletedAt: null, updatedAt: Date.now() } : n
-            )
-          );
+            );
+          if (!commitDbUpdate((prev) => ({ ...prev, notes: applyUndo(prev.notes) }))) {
+            setNotes(applyUndo);
+          }
           setActiveNoteIdState(noteId);
         },
       });
     },
-    [notes, filteredNotes, activeNoteId, flushPendingEdits, addToast]
+    [notes, filteredNotes, activeNoteId, flushPendingEdits, commitDbUpdate, addToast]
   );
 
   const permanentlyDeleteNote = useCallback(
@@ -764,12 +814,20 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (dbSnapshotRef.current) {
         createManualSnapshot(dbSnapshotRef.current);
       }
-      setNotes((prev) => prev.filter((n) => n.id !== noteId));
-      setPermanentlyDeletedNoteIds((prev) => ({ ...prev, [noteId]: now }));
+      if (
+        !commitDbUpdate((prev) => ({
+          ...prev,
+          notes: prev.notes.filter((n) => n.id !== noteId),
+          permanentlyDeletedNoteIds: { ...(prev.permanentlyDeletedNoteIds || {}), [noteId]: now },
+        }))
+      ) {
+        setNotes((prev) => prev.filter((n) => n.id !== noteId));
+        setPermanentlyDeletedNoteIds((prev) => ({ ...prev, [noteId]: now }));
+      }
       setActiveNoteIdState((curr) => (curr === noteId ? null : curr));
       addToast({ type: 'info', message: 'Note permanently deleted (snapshot saved in Backups)' });
     },
-    [flushPendingEdits, addToast]
+    [flushPendingEdits, commitDbUpdate, addToast]
   );
 
   const emptyTrash = useCallback(() => {
@@ -777,17 +835,26 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (dbSnapshotRef.current) {
       createManualSnapshot(dbSnapshotRef.current);
     }
+    const sourceList = dbSnapshotRef.current?.notes || notes;
     const deletedMap: Record<string, number> = {};
-    notes.forEach((n) => {
+    sourceList.forEach((n) => {
       if (n.isDeleted) deletedMap[n.id] = now;
     });
-    setPermanentlyDeletedNoteIds((prev) => ({ ...prev, ...deletedMap }));
-    setNotes((prev) => prev.filter((n) => !n.isDeleted));
+    if (
+      !commitDbUpdate((prev) => ({
+        ...prev,
+        notes: prev.notes.filter((n) => !n.isDeleted),
+        permanentlyDeletedNoteIds: { ...(prev.permanentlyDeletedNoteIds || {}), ...deletedMap },
+      }))
+    ) {
+      setPermanentlyDeletedNoteIds((prev) => ({ ...prev, ...deletedMap }));
+      setNotes((prev) => prev.filter((n) => !n.isDeleted));
+    }
     if (sidebarSelection.type === 'trash') {
       setActiveNoteIdState(null);
     }
     addToast({ type: 'info', message: 'Trash emptied (safety snapshot saved)' });
-  }, [notes, sidebarSelection, addToast]);
+  }, [notes, sidebarSelection, commitDbUpdate, addToast]);
 
   const moveNoteToFolder = useCallback(
     (noteId: string, folderId: string) => {
@@ -795,62 +862,81 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const now = Date.now();
       const applyMove = (list: Note[]) =>
         list.map((n) => (n.id === noteId ? { ...n, folderId, isDeleted: false, deletedAt: null, updatedAt: now } : n));
-      if (dbSnapshotRef.current) {
-        const nextNotes = applyMove(dbSnapshotRef.current.notes);
-        persistSnapshotNow({ ...dbSnapshotRef.current, notes: nextNotes });
-        setNotes(nextNotes);
-      } else {
+      if (!commitDbUpdate((prev) => ({ ...prev, notes: applyMove(prev.notes) }))) {
         setNotes(applyMove);
       }
       addToast({ type: 'success', message: 'Note moved to folder' });
     },
-    [flushPendingEdits, persistSnapshotNow, addToast]
+    [flushPendingEdits, commitDbUpdate, addToast]
   );
 
   // Lock and security
   const lockNote = useCallback(
     async (noteId: string, password: string, hint?: string): Promise<boolean> => {
       flushPendingEdits();
-      const note = notes.find((n) => n.id === noteId);
+      const note = (dbSnapshotRef.current?.notes || notes).find((n) => n.id === noteId);
       if (!note) return false;
 
       const rawHtml = unlockedNotes[noteId] ?? note.contentHtml;
       const encrypted = await encryptData(rawHtml, password);
 
-      let verifier = settings.lockVerifier;
+      let verifier = dbSnapshotRef.current?.settings.lockVerifier ?? settings.lockVerifier;
       if (!verifier) {
         verifier = await createPasswordVerifier(password);
       }
 
-      setSettings((prev) => ({
-        ...prev,
-        lockVerifier: verifier,
-        lockHint: hint || prev.lockHint,
-      }));
-
-      setNotes((prev) =>
-        prev.map((n) =>
-          n.id === noteId
-            ? {
-                ...n,
-                isLocked: true,
-                encryptedPayload: encrypted,
-                contentHtml: '',
-                updatedAt: Date.now(),
-              }
-            : n
-        )
-      );
+      const now = Date.now();
+      if (
+        !commitDbUpdate((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            lockVerifier: verifier,
+            lockHint: hint || prev.settings.lockHint,
+          },
+          notes: prev.notes.map((n) =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  isLocked: true,
+                  encryptedPayload: encrypted,
+                  contentHtml: '',
+                  updatedAt: now,
+                }
+              : n
+          ),
+        }))
+      ) {
+        setSettings((prev) => ({
+          ...prev,
+          lockVerifier: verifier,
+          lockHint: hint || prev.lockHint,
+        }));
+        setNotes((prev) =>
+          prev.map((n) =>
+            n.id === noteId
+              ? {
+                  ...n,
+                  isLocked: true,
+                  encryptedPayload: encrypted,
+                  contentHtml: '',
+                  updatedAt: now,
+                }
+              : n
+          )
+        );
+      }
 
       setUnlockedNotes((prev) => ({ ...prev, [noteId]: rawHtml }));
       return true;
     },
-    [notes, unlockedNotes, settings.lockVerifier, flushPendingEdits]
+    [notes, unlockedNotes, settings.lockVerifier, flushPendingEdits, commitDbUpdate]
   );
 
   const unlockNote = useCallback(
     async (noteId: string, password: string): Promise<boolean> => {
-      const note = notes.find((n) => n.id === noteId);
+      const sourceList = dbSnapshotRef.current?.notes || notes;
+      const note = sourceList.find((n) => n.id === noteId);
       if (!note || !note.encryptedPayload) return false;
 
       try {
@@ -866,24 +952,28 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const removeNoteLock = useCallback(
     async (noteId: string, password: string): Promise<boolean> => {
-      const note = notes.find((n) => n.id === noteId);
+      const sourceList = dbSnapshotRef.current?.notes || notes;
+      const note = sourceList.find((n) => n.id === noteId);
       if (!note || !note.encryptedPayload) return false;
 
       try {
         const decryptedHtml = await decryptData(note.encryptedPayload, password);
-        setNotes((prev) =>
-          prev.map((n) =>
+        const now = Date.now();
+        const applyUnlock = (list: Note[]) =>
+          list.map((n) =>
             n.id === noteId
               ? {
                   ...n,
                   isLocked: false,
                   encryptedPayload: null,
                   contentHtml: decryptedHtml,
-                  updatedAt: Date.now(),
+                  updatedAt: now,
                 }
               : n
-          )
-        );
+          );
+        if (!commitDbUpdate((prev) => ({ ...prev, notes: applyUnlock(prev.notes) }))) {
+          setNotes(applyUnlock);
+        }
         setUnlockedNotes((prev) => {
           const next = { ...prev };
           delete next[noteId];
@@ -894,7 +984,7 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return false;
       }
     },
-    [notes]
+    [notes, commitDbUpdate]
   );
 
   // Folder & Subfolder operations
@@ -908,40 +998,47 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         createdAt: Date.now(),
         order: Date.now(),
       };
-      if (dbSnapshotRef.current) {
-        const nextFolders = [...dbSnapshotRef.current.folders, newFolder];
-        persistSnapshotNow({ ...dbSnapshotRef.current, folders: nextFolders });
-        setFolders(nextFolders);
-      } else {
+      if (!commitDbUpdate((prev) => ({ ...prev, folders: [...prev.folders, newFolder] }))) {
         setFolders((prev) => [...prev, newFolder]);
       }
       return newFolder;
     },
-    [persistSnapshotNow]
+    [commitDbUpdate]
   );
 
-  const renameFolder = useCallback((folderId: string, newName: string) => {
-    setFolders((prev) =>
-      prev.map((f) => (f.id === folderId ? { ...f, name: newName.trim() } : f))
-    );
-  }, []);
+  const renameFolder = useCallback(
+    (folderId: string, newName: string) => {
+      const applyRename = (list: Folder[]) =>
+        list.map((f) => (f.id === folderId ? { ...f, name: newName.trim() } : f));
+      if (!commitDbUpdate((prev) => ({ ...prev, folders: applyRename(prev.folders) }))) {
+        setFolders(applyRename);
+      }
+    },
+    [commitDbUpdate]
+  );
 
-  const toggleFolderExpanded = useCallback((folderId: string) => {
-    setFolders((prev) =>
-      prev.map((f) => (f.id === folderId ? { ...f, isExpanded: !f.isExpanded } : f))
-    );
-  }, []);
+  const toggleFolderExpanded = useCallback(
+    (folderId: string) => {
+      const applyToggle = (list: Folder[]) =>
+        list.map((f) => (f.id === folderId ? { ...f, isExpanded: !f.isExpanded } : f));
+      if (!commitDbUpdate((prev) => ({ ...prev, folders: applyToggle(prev.folders) }))) {
+        setFolders(applyToggle);
+      }
+    },
+    [commitDbUpdate]
+  );
 
   const deleteFolder = useCallback(
     (folderId: string) => {
-      const fallbackId = folders.find((f) => f.id !== folderId && !f.parentId)?.id || 'notes-default';
+      const sourceFolders = dbSnapshotRef.current?.folders || folders;
+      const fallbackId = sourceFolders.find((f) => f.id !== folderId && !f.parentId)?.id || 'notes-default';
 
       // Collect all descendant folder IDs safely
       const doomedIds = new Set<string>([folderId]);
       let added = true;
       while (added) {
         added = false;
-        for (const f of folders) {
+        for (const f of sourceFolders) {
           if (f.parentId && doomedIds.has(f.parentId) && !doomedIds.has(f.id)) {
             doomedIds.add(f.id);
             added = true;
@@ -954,70 +1051,102 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       doomedIds.forEach((id) => {
         deletedMap[id] = now;
       });
-      setDeletedFolderIds((prev) => ({ ...prev, ...deletedMap }));
 
-      setNotes((prev) =>
-        prev.map((n) => (doomedIds.has(n.folderId) ? { ...n, folderId: fallbackId, updatedAt: now } : n))
-      );
-      setFolders((prev) => prev.filter((f) => !doomedIds.has(f.id)));
+      if (
+        !commitDbUpdate((prev) => ({
+          ...prev,
+          deletedFolderIds: { ...(prev.deletedFolderIds || {}), ...deletedMap },
+          notes: prev.notes.map((n) =>
+            doomedIds.has(n.folderId) ? { ...n, folderId: fallbackId, updatedAt: now } : n
+          ),
+          folders: prev.folders.filter((f) => !doomedIds.has(f.id)),
+        }))
+      ) {
+        setDeletedFolderIds((prev) => ({ ...prev, ...deletedMap }));
+        setNotes((prev) =>
+          prev.map((n) => (doomedIds.has(n.folderId) ? { ...n, folderId: fallbackId, updatedAt: now } : n))
+        );
+        setFolders((prev) => prev.filter((f) => !doomedIds.has(f.id)));
+      }
       if (sidebarSelection.type === 'folder' && doomedIds.has(sidebarSelection.folderId)) {
         setSidebarSelection({ type: 'all' });
       }
       addToast({ type: 'info', message: 'Folder removed (notes moved safely)' });
     },
-    [folders, sidebarSelection, addToast]
+    [folders, sidebarSelection, commitDbUpdate, addToast]
   );
 
-  const setTheme = useCallback((theme: ThemeMode) => {
-    setSettings((prev) => ({ ...prev, theme }));
-  }, []);
+  const setTheme = useCallback(
+    (theme: ThemeMode) => {
+      if (!commitDbUpdate((prev) => ({ ...prev, settings: { ...prev.settings, theme } }))) {
+        setSettings((prev) => ({ ...prev, theme }));
+      }
+    },
+    [commitDbUpdate]
+  );
 
   const setSortBy = useCallback(
     (sortBy: NoteSortBy, sortDirection?: SortDirection) => {
-      setSettings((prev) => ({
-        ...prev,
-        sortBy,
-        sortDirection: sortDirection ?? (sortBy === 'title' ? 'asc' : 'desc'),
-      }));
+      const nextDir = sortDirection ?? (sortBy === 'title' ? 'asc' : 'desc');
+      if (
+        !commitDbUpdate((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, sortBy, sortDirection: nextDir },
+        }))
+      ) {
+        setSettings((prev) => ({ ...prev, sortBy, sortDirection: nextDir }));
+      }
     },
-    []
+    [commitDbUpdate]
   );
 
-  const setViewMode = useCallback((viewMode: ViewMode) => {
-    setSettings((prev) => ({ ...prev, viewMode }));
-  }, []);
+  const setViewMode = useCallback(
+    (viewMode: ViewMode) => {
+      if (!commitDbUpdate((prev) => ({ ...prev, settings: { ...prev.settings, viewMode } }))) {
+        setSettings((prev) => ({ ...prev, viewMode }));
+      }
+    },
+    [commitDbUpdate]
+  );
 
-  const updateCloudSync = useCallback((patch: Partial<CloudSyncSettings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      cloudSync: {
-        provider: 'none',
-        autoSync: true,
-        ...(prev.cloudSync || {}),
-        ...patch,
-      },
-    }));
-  }, []);
+  const updateCloudSync = useCallback(
+    (patch: Partial<CloudSyncSettings>) => {
+      const patchSettings = (s: AppSettings): AppSettings => ({
+        ...s,
+        cloudSync: {
+          provider: 'none',
+          autoSync: true,
+          ...(s.cloudSync || {}),
+          ...patch,
+        },
+      });
+      if (!commitDbUpdate((prev) => ({ ...prev, settings: patchSettings(prev.settings) }), false)) {
+        setSettings(patchSettings);
+      }
+    },
+    [commitDbUpdate]
+  );
 
   const applyDatabaseRestore = useCallback(
     (db: NotesDatabase) => {
       flushPendingEdits();
-      setFolders(db.folders || []);
-      setNotes(db.notes || []);
-      setDeletedFolderIds(db.deletedFolderIds || {});
-      setPermanentlyDeletedNoteIds(db.permanentlyDeletedNoteIds || {});
-      if (db.settings) {
-        setSettings((prev) => ({
-          ...prev,
-          ...db.settings,
-          cloudSync: prev.cloudSync,
-        }));
-      }
+      commitDbUpdate((prev) => ({
+        version: 2,
+        folders: db.folders || [],
+        notes: db.notes || [],
+        deletedFolderIds: db.deletedFolderIds || {},
+        permanentlyDeletedNoteIds: db.permanentlyDeletedNoteIds || {},
+        settings: {
+          ...prev.settings,
+          ...(db.settings || {}),
+          cloudSync: prev.settings.cloudSync,
+        },
+      }));
       const firstActive = (db.notes || []).find((n) => !n.isDeleted);
       setActiveNoteIdState(firstActive?.id || null);
       addToast({ type: 'success', message: 'Backup restored successfully!' });
     },
-    [flushPendingEdits, addToast]
+    [flushPendingEdits, commitDbUpdate, addToast]
   );
 
   const takeManualSnapshot = useCallback(async (): Promise<boolean> => {
@@ -1032,7 +1161,8 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const syncNow = useCallback(
     async (silent = false): Promise<boolean> => {
       flushPendingEdits();
-      const cloudConfig = settings.cloudSync;
+      const localDb = getCurrentDatabase();
+      const cloudConfig = localDb.settings.cloudSync;
       if (!cloudConfig || cloudConfig.provider === 'none') {
         return false;
       }
@@ -1042,21 +1172,35 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateCloudSync({ lastSyncStatus: 'syncing', lastSyncError: null });
 
       try {
-        const localDb = getCurrentDatabase();
         const { mergedDb, gistId } = await performCloudSync(localDb, cloudConfig);
 
-        setFolders(mergedDb.folders);
-        setNotes(mergedDb.notes);
-        setDeletedFolderIds(mergedDb.deletedFolderIds || {});
-        setPermanentlyDeletedNoteIds(mergedDb.permanentlyDeletedNoteIds || {});
-        hasDirtyCloudChangesRef.current = false;
+        const latestLocal = dbSnapshotRef.current || localDb;
+        const editedDuringSync =
+          latestLocal.notes !== localDb.notes || latestLocal.folders !== localDb.folders;
+        const safeMerged = editedDuringSync
+          ? mergeDatabases(latestLocal, mergedDb)
+          : mergedDb;
 
-        updateCloudSync({
-          ...(gistId ? { gistId } : {}),
-          lastSyncedAt: Date.now(),
-          lastSyncStatus: 'synced',
-          lastSyncError: null,
-        });
+        commitDbUpdate(
+          (prev) => ({
+            ...safeMerged,
+            settings: {
+              ...safeMerged.settings,
+              cloudSync: {
+                provider: 'none',
+                autoSync: true,
+                ...(prev.settings.cloudSync || {}),
+                ...(gistId ? { gistId } : {}),
+                lastSyncedAt: Date.now(),
+                lastSyncStatus: 'synced',
+                lastSyncError: null,
+              },
+            },
+          }),
+          false
+        );
+
+        hasDirtyCloudChangesRef.current = editedDuringSync;
 
         if (!silent) {
           addToast({ type: 'success', message: 'Cloud Sync complete!' });
@@ -1076,22 +1220,25 @@ export const NotesProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsSyncing(false);
       }
     },
-    [flushPendingEdits, settings.cloudSync, isSyncing, getCurrentDatabase, updateCloudSync, addToast]
+    [flushPendingEdits, isSyncing, getCurrentDatabase, updateCloudSync, commitDbUpdate, addToast]
   );
 
-  // Automatic background cloud sync (startup + interval when dirty)
+  const syncNowRef = useRef(syncNow);
+  syncNowRef.current = syncNow;
+
+  // Automatic background cloud sync (startup + interval when dirty — always uses latest syncNowRef!)
   useEffect(() => {
     if (!dbLoaded) return;
     const cs = settings.cloudSync;
     if (!cs || cs.provider === 'none' || cs.autoSync === false) return;
 
     const startupTimer = setTimeout(() => {
-      syncNow(true);
+      syncNowRef.current(true);
     }, 3500);
 
     const interval = setInterval(() => {
       if (hasDirtyCloudChangesRef.current) {
-        syncNow(true);
+        syncNowRef.current(true);
       }
     }, 45000);
 

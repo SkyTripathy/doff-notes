@@ -638,7 +638,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
                 <div>
                   <div style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
-                    Vector Notes <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)', marginLeft: '6px' }}>v2.1.0</span>
+                    Vector Notes <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--accent)', marginLeft: '6px' }}>v2.1.1</span>
                   </div>
                   <div style={{ fontSize: '12.5px', color: 'var(--text-secondary)', marginTop: '3px', lineHeight: 1.45 }}>
                     A calm, local-first Apple Notes alternative crafted for Windows — fast, reliable, encrypted, and cloud-ready.
@@ -774,7 +774,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Vector Notes
             </span>
             <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              v2.1.0 • Reliable Local + Cloud
+              v2.1.1 • Reliable Local + Cloud
             </span>
           </div>
           <button type="button" className="apple-btn" onClick={onClose}>
